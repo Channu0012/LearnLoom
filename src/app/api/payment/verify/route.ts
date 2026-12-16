@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCashfreeOrderStatus } from "@/lib/cashfree";
 import { adminDb, isFirebaseAdminConfigured } from "@/lib/firebase-admin";
-import { checkRateLimit, sanitizeInput } from "@/lib/security";
+import { checkRateLimit, sanitizeInput } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

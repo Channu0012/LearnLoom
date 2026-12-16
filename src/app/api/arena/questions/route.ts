@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
 import { getDomainQuestions, type DomainType } from "@/lib/curriculumEngine";
-import { checkRateLimit, sealArenaAnswer } from "@/lib/security";
+import { checkRateLimit, sealArenaAnswer } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

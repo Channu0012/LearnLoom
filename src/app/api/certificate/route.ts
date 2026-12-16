@@ -9,7 +9,7 @@ import {
   generateSecureCertificateId,
   buildCanonicalCertificateUrl,
   resolveSafeAppOrigin,
-} from "@/lib/security";
+} from "@/lib/serverSecurity";
 import { formatExecutiveCourseTitle } from "@/lib/pdfCertificate";
 
 export const dynamic = "force-dynamic";

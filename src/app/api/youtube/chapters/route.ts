@@ -7,7 +7,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { extractYouTubeId } from "@/lib/constants";
 import { validateEducationalContent } from "@/lib/contentFilter";
-import { checkRateLimitDistributed } from "@/lib/security";
+import { checkRateLimitDistributed } from "@/lib/serverSecurity";
 import { parseChaptersFromText, type RawVideoChapter } from "@/lib/videoChapters";
 import type { OEmbedResponse } from "@/lib/types";
 

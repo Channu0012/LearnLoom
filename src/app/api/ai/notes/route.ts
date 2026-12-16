@@ -5,7 +5,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { generateNotes } from "@/lib/gemini";
-import { checkRateLimitDistributed, sanitizeInput } from "@/lib/security";
+import { checkRateLimitDistributed, sanitizeInput } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

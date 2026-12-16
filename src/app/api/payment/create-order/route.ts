@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
 import { createCashfreeOrder, generateOrderId, getCashfreeConfig } from "@/lib/cashfree";
-import { checkRateLimit, resolveSafeAppOrigin, sanitizeInput } from "@/lib/security";
+import { checkRateLimit, resolveSafeAppOrigin, sanitizeInput } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

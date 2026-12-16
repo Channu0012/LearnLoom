@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth, adminDb, isFirebaseAdminConfigured } from "@/lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
-import { checkRateLimit } from "@/lib/security";
+import { checkRateLimit } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

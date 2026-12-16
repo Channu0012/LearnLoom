@@ -6,7 +6,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { generateQuiz } from "@/lib/gemini";
 import { shuffleOptions, type QuizQuestion } from "@/lib/curriculumEngine";
-import { checkRateLimitDistributed, sanitizeInput } from "@/lib/security";
+import { checkRateLimitDistributed, sanitizeInput } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

@@ -7,7 +7,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { extractYouTubePlaylistId } from "@/lib/constants";
 import { validatePlaylistEducation } from "@/lib/contentFilter";
-import { checkRateLimitDistributed } from "@/lib/security";
+import { checkRateLimitDistributed } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

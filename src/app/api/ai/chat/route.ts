@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
 import { askStudyCompanion } from "@/lib/gemini";
-import { checkRateLimitDistributed, sanitizeInput } from "@/lib/security";
+import { checkRateLimitDistributed, sanitizeInput } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

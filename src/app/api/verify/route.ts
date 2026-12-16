@@ -9,7 +9,7 @@ import {
   verifyCertificateId,
   verifyCertificatePayloadSignature,
   BENCHMARK_CERTIFICATES,
-} from "@/lib/security";
+} from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

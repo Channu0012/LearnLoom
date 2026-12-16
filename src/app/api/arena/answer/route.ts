@@ -4,7 +4,7 @@
 // Prevents answer inspection before submission.
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, unsealArenaAnswer } from "@/lib/security";
+import { checkRateLimit, unsealArenaAnswer } from "@/lib/serverSecurity";
 
 export const dynamic = "force-dynamic";
 

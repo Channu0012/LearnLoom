@@ -256,7 +256,7 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
   const querySig = typeof query.sig === "string" ? query.sig : undefined;
   let isSignedPayload = false;
   if (queryName && queryCourse) {
-    const { verifyCertificatePayloadSignature } = await import("@/lib/security");
+    const { verifyCertificatePayloadSignature } = await import("@/lib/serverSecurity");
     isSignedPayload = verifyCertificatePayloadSignature(
       cleanId,
       queryName,
@@ -292,7 +292,7 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
           day: "numeric",
         });
 
-  const { buildCanonicalCertificateUrl } = await import("@/lib/security");
+  const { buildCanonicalCertificateUrl } = await import("@/lib/serverSecurity");
   const verifyUrl = buildCanonicalCertificateUrl(cleanId, {
     userName: recipientName,
     courseTitle,

@@ -15,7 +15,7 @@ import {
   verifyCertificatePayloadSignature,
   buildCanonicalCertificateUrl,
   resolveSafeAppOrigin,
-} from "@/lib/security";
+} from "@/lib/serverSecurity";
 
 describe("Security Engine Tests (Z++ Enterprise Protection)", () => {
   describe("checkRateLimit", () => {
