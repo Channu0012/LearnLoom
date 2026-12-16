@@ -6,7 +6,19 @@ import crypto from "crypto";
 
 // Secret salt for HMAC verification & AES-GCM arena token sealing
 const CERT_HMAC_SALT = process.env.CERT_SECRET_SALT || "veyskill_enterprise_sec_2026_salt_89xkp2";
-const ARENA_CIPHER_KEY = crypto.scryptSync(CERT_HMAC_SALT, "veyskill_arena_seal_v1", 32);
+let cachedArenaCipherKey: Buffer | null = null;
+
+function getArenaCipherKey(): Buffer {
+  if (cachedArenaCipherKey) return cachedArenaCipherKey;
+  if (typeof window !== "undefined") {
+    throw new Error("Arena cipher operations are restricted to the server runtime.");
+  }
+  cachedArenaCipherKey =
+    typeof crypto?.scryptSync === "function"
+      ? crypto.scryptSync(CERT_HMAC_SALT, "veyskill_arena_seal_v1", 32)
+      : crypto.createHash("sha256").update(`${CERT_HMAC_SALT}:veyskill_arena_seal_v1`).digest();
+  return cachedArenaCipherKey;
+}
 
 export interface SealedArenaPayload {
   correctIndex: number;
@@ -18,8 +30,9 @@ export interface SealedArenaPayload {
  * cannot inspect correct answers from Firestore documents or network devtools.
  */
 export function sealArenaAnswer(payload: SealedArenaPayload): string {
+  const key = getArenaCipherKey();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", ARENA_CIPHER_KEY, iv);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const json = JSON.stringify({
     c: payload.correctIndex,
     e: payload.explanation.slice(0, 600),
@@ -37,11 +50,12 @@ export function unsealArenaAnswer(token: string): SealedArenaPayload | null {
     if (!token || typeof token !== "string") return null;
     const parts = token.split(".");
     if (parts.length !== 3) return null;
+    const key = getArenaCipherKey();
     const iv = Buffer.from(parts[0]!, "base64url");
     const tag = Buffer.from(parts[1]!, "base64url");
     const encrypted = Buffer.from(parts[2]!, "base64url");
 
-    const decipher = crypto.createDecipheriv("aes-256-gcm", ARENA_CIPHER_KEY, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString(
       "utf8"
@@ -362,8 +376,19 @@ export function normalizeCertificateId(input: string): string {
 
 /**
  * Computes a 2-character HMAC checksum for a payload string using SHA-256.
+ * Safely checks for Node crypto so client bundles never throw runtime errors.
  */
 export function computeCertificateChecksum(payload: string): string {
+  if (typeof crypto?.createHmac !== "function") {
+    let hash = 2166136261;
+    for (let i = 0; i < payload.length; i++) {
+      hash ^= payload.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const idx1 = Math.abs(hash) % CHARSET.length;
+    const idx2 = Math.abs(hash >>> 8) % CHARSET.length;
+    return CHARSET[idx1]! + CHARSET[idx2]!;
+  }
   const hash = crypto.createHmac("sha256", CERT_HMAC_SALT).update(payload).digest("hex");
   const num1 = parseInt(hash.slice(0, 4), 16) % CHARSET.length;
   const num2 = parseInt(hash.slice(4, 8), 16) % CHARSET.length;
@@ -372,9 +397,12 @@ export function computeCertificateChecksum(payload: string): string {
 
 /**
  * Computes a tamper-proof cryptographic HMAC signature for certificate metadata.
- * Prevents URL tampering or counterfeit credential claims.
+ * Executes HMAC signing server-side; returns empty string cleanly in client bundles.
  */
 export function signCertificatePayload(id: string, userName: string, courseTitle: string): string {
+  if (typeof crypto?.createHmac !== "function") {
+    return "";
+  }
   const cleanId = normalizeCertificateId(id);
   const cleanUser = userName.trim().toLowerCase();
   const cleanCourse = courseTitle.trim().toLowerCase();
@@ -394,8 +422,9 @@ export function verifyCertificatePayloadSignature(
   signature: string
 ): boolean {
   if (!signature || !id || !userName || !courseTitle) return false;
+  if (typeof crypto?.createHmac !== "function") return false;
   const expected = signCertificatePayload(id, userName, courseTitle);
-  return signature.trim().toUpperCase() === expected;
+  return Boolean(expected) && signature.trim().toUpperCase() === expected;
 }
 
 /**
@@ -417,7 +446,7 @@ export function buildCanonicalCertificateUrl(
   const params = new URLSearchParams({
     n: data.userName,
     c: data.courseTitle,
-    sig,
+    ...(sig ? { sig } : {}),
     ...(data.issuedDate ? { d: data.issuedDate } : {}),
     ...(data.lessonCount ? { l: String(data.lessonCount) } : {}),
     ...(data.quizScore != null ? { s: String(data.quizScore) } : {}),
@@ -431,8 +460,10 @@ export function buildCanonicalCertificateUrl(
  */
 export function generateSecureCertificateId(prefix: "VS" | "VC" = "VS"): string {
   let base = "";
-  // 6 cryptographically secure random characters
-  const randomBytes = crypto.randomBytes(6);
+  const randomBytes =
+    typeof crypto?.randomBytes === "function"
+      ? crypto.randomBytes(6)
+      : globalThis.crypto.getRandomValues(new Uint8Array(6));
   for (let i = 0; i < 6; i++) {
     base += CHARSET[randomBytes[i]! % CHARSET.length];
   }

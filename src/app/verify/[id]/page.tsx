@@ -12,6 +12,13 @@ interface Props {
   searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms = 3500): Promise<T | null> {
+  return Promise.race([
+    promise,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const { id } = await params;
   const cleanId = normalizeCertificateId(id);
@@ -29,8 +36,11 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
       try {
         const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
         if (isFirebaseAdminConfigured && cleanId) {
-          const docSnap = await adminDb.collection("certificates").doc(cleanId).get();
-          if (docSnap.exists) {
+          const docSnap = await withTimeout(
+            adminDb.collection("certificates").doc(cleanId).get(),
+            3000
+          );
+          if (docSnap && docSnap.exists) {
             const data = docSnap.data();
             if (!queryName && data?.userName) queryName = data.userName;
             if (!queryCourse && data?.courseTitle) queryCourse = data.courseTitle;
@@ -194,38 +204,10 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
 
   let certRecord: CertRecord | null = null;
   let isDbVerified = false;
-
-  // 1. Check official Firestore registry via Firebase Admin SDK
-  try {
-    const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
-    if (isFirebaseAdminConfigured) {
-      const docSnap = await adminDb.collection("certificates").doc(cleanId).get();
-      if (docSnap.exists) {
-        certRecord = docSnap.data() as CertRecord;
-        isDbVerified = true;
-      }
-    }
-  } catch (err) {
-    console.warn("Firestore admin lookup notice:", err);
-  }
-
-  // 1b. Fallback: Check Firestore Web SDK registry (both root and collectionGroup)
-  if (!certRecord) {
-    try {
-      const { getCertificateRecord } = await import("@/lib/firestore");
-      const rec = await getCertificateRecord(cleanId);
-      if (rec) {
-        certRecord = rec as CertRecord;
-        isDbVerified = true;
-      }
-    } catch (err) {
-      console.warn("Firestore web SDK lookup notice:", err);
-    }
-  }
-
-  // 2. Check benchmark registry fallback (never let query strings override official benchmark metadata)
   const benchmark = BENCHMARK_CERTIFICATES[cleanId];
-  if (benchmark && !certRecord) {
+
+  // Check benchmark registry first for instant zero-latency demo/showcase verification
+  if (benchmark) {
     certRecord = {
       userName: benchmark.userName,
       courseTitle: benchmark.courseTitle,
@@ -237,6 +219,37 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
       instructorName: benchmark.instructorName,
       instructorTitle: benchmark.instructorTitle,
     };
+  } else {
+    // 1. Check official Firestore registry via Firebase Admin SDK (bounded SSR timeout)
+    try {
+      const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
+      if (isFirebaseAdminConfigured && cleanId) {
+        const docSnap = await withTimeout(
+          adminDb.collection("certificates").doc(cleanId).get(),
+          3500
+        );
+        if (docSnap && docSnap.exists) {
+          certRecord = docSnap.data() as CertRecord;
+          isDbVerified = true;
+        }
+      }
+    } catch (err) {
+      console.warn("Firestore admin lookup notice:", err);
+    }
+
+    // 1b. Fallback: Check Firestore Web SDK registry (bounded SSR timeout)
+    if (!certRecord && cleanId) {
+      try {
+        const { getCertificateRecord } = await import("@/lib/firestore");
+        const rec = await withTimeout(getCertificateRecord(cleanId), 3500);
+        if (rec) {
+          certRecord = rec as CertRecord;
+          isDbVerified = true;
+        }
+      } catch (err) {
+        console.warn("Firestore web SDK lookup notice:", err);
+      }
+    }
   }
 
   // 3. Cryptographic Signature Verification of query params

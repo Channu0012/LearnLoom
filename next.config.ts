@@ -122,7 +122,7 @@ const nextConfig: NextConfig = {
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               "font-src 'self' data: https://fonts.gstatic.com",
               "img-src 'self' data: blob: https:",
-              "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.youtube.com https://www.youtube-nocookie.com https://api.cashfree.com https://sandbox.cashfree.com https://accounts.google.com",
+              `connect-src 'self' https://*.googleapis.com https://apis.google.com https://www.gstatic.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.youtube.com https://www.youtube-nocookie.com https://api.cashfree.com https://sandbox.cashfree.com https://accounts.google.com${process.env.NODE_ENV !== "production" ? " ws://localhost:* ws://127.0.0.1:*" : ""}`,
               "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://*.firebaseapp.com https://accounts.google.com https://payments.cashfree.com https://sandbox.cashfree.com",
               "worker-src 'self' blob:",
               "object-src 'none'",
