@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import {
   getStreakData,
   recordStudyActivity,
+  hydrateStreakFromServer,
   getRankBadge,
   getLocalDateString,
   getCurrentMonthString,
@@ -118,5 +119,16 @@ describe("Streak & XP Gamification Engine with Shield Defense", () => {
     expect(getRankBadge(600).rank).toBe("Expert");
     expect(getRankBadge(1200).rank).toBe("Master");
     expect(getRankBadge(2500).rank).toBe("Grandmaster");
+  });
+
+  it("hydrates streak and XP monotonically from server without regressing higher local values", () => {
+    recordStudyActivity(100);
+    const synced = hydrateStreakFromServer({ currentStreak: 7, xp: 450 });
+    expect(synced.currentStreak).toBe(7);
+    expect(synced.totalXp).toBe(450);
+
+    const preserved = hydrateStreakFromServer({ currentStreak: 2, xp: 150 });
+    expect(preserved.currentStreak).toBe(7);
+    expect(preserved.totalXp).toBe(450);
   });
 });

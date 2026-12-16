@@ -8,6 +8,7 @@ import {
   sanitizeInput,
   generateSecureCertificateId,
   buildCanonicalCertificateUrl,
+  resolveSafeAppOrigin,
 } from "@/lib/security";
 import { formatExecutiveCourseTitle } from "@/lib/pdfCertificate";
 
@@ -89,22 +90,86 @@ export async function POST(request: NextRequest) {
     }
 
     let userName = sanitizeInput(rawUserName, 100);
-    const sanitizedTitle = sanitizeInput(rawCourseTitle, 200);
-    const courseTitle = formatExecutiveCourseTitle(sanitizedTitle);
+    let sanitizedTitle = sanitizeInput(rawCourseTitle, 200);
+    let effectiveLessonCount = Math.max(0, Math.min(1000, lessonCount));
+    let effectiveQuizScore = quizScore;
 
-    if (!uid || !courseId || !userName || !courseTitle) {
+    if (!uid || !courseId || !userName || !sanitizedTitle) {
       return NextResponse.json(
         { error: "Missing required authentication fields: uid, courseId, userName, courseTitle" },
         { status: 400 }
       );
     }
 
+    // 2a. Verify Firebase ID Token when Authorization header is present (prevents UID impersonation)
+    const { adminAuth, adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
+    const authHeader = request.headers.get("authorization") || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (isFirebaseAdminConfigured && bearerToken) {
+      try {
+        const decoded = await adminAuth.verifyIdToken(bearerToken);
+        if (decoded.uid !== uid) {
+          return NextResponse.json(
+            { error: "Forbidden: authenticated user does not match certificate recipient UID." },
+            { status: 403 }
+          );
+        }
+      } catch {
+        return NextResponse.json({ error: "Unauthorized: invalid auth token." }, { status: 401 });
+      }
+    }
+
+    // 2a-ii. Authoritative Course & Progress Lookup from Firestore Admin when available
+    if (isFirebaseAdminConfigured) {
+      try {
+        const courseSnap = await adminDb.collection("courses").doc(courseId).get();
+        if (courseSnap.exists) {
+          const courseData = courseSnap.data();
+          if (typeof courseData?.title === "string" && courseData.title.trim()) {
+            sanitizedTitle = sanitizeInput(courseData.title, 200);
+          }
+          if (typeof courseData?.lessonCount === "number" && courseData.lessonCount > 0) {
+            effectiveLessonCount = Math.max(1, Math.min(1000, courseData.lessonCount));
+          }
+        }
+
+        const progSnap = await adminDb
+          .collection("users")
+          .doc(uid)
+          .collection("progress")
+          .doc(courseId)
+          .get();
+        if (progSnap.exists) {
+          const progData = progSnap.data();
+          const quizScoresMap = progData?.quizScores as
+            Record<string, { score?: number; total?: number }> | undefined;
+          if (quizScoresMap && typeof quizScoresMap === "object") {
+            let dbScore = 0;
+            let dbTotal = 0;
+            for (const entry of Object.values(quizScoresMap)) {
+              if (typeof entry?.score === "number" && typeof entry?.total === "number") {
+                dbScore += entry.score;
+                dbTotal += entry.total;
+              }
+            }
+            if (dbTotal > 0) {
+              effectiveQuizScore = Math.round((dbScore / dbTotal) * 100);
+            }
+          }
+        }
+      } catch (lookupErr) {
+        console.warn("[Certificate] Authoritative course/progress lookup notice:", lookupErr);
+      }
+    }
+
+    const courseTitle = formatExecutiveCourseTitle(sanitizedTitle);
+
     // 2b. Educational Roadmap / Short Video Check (distinguish 30m/40m from 3h/7h masterclasses)
     const { checkCertificateEligibility } = await import("@/lib/curriculumEngine");
     const eligibility = checkCertificateEligibility({
       title: sanitizedTitle,
       description: typeof body.description === "string" ? body.description : undefined,
-      lessonCount,
+      lessonCount: effectiveLessonCount,
       duration: typeof body.duration === "number" ? body.duration : undefined,
     });
     if (!eligibility.eligible) {
@@ -118,7 +183,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2c. Server-Side Anti-Cheat & Assessment Passing Threshold (70% Minimum)
-    if (quizScore != null && quizScore < 70) {
+    if (effectiveQuizScore != null && effectiveQuizScore < 70) {
       return NextResponse.json(
         {
           error:
@@ -136,7 +201,6 @@ export async function POST(request: NextRequest) {
     );
 
     if (isCashfreeConfigured) {
-      const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
       let isVerified = false;
 
       // 1. Check Firestore record if Firebase Admin is configured
@@ -186,7 +250,19 @@ export async function POST(request: NextRequest) {
         try {
           const { getCashfreeOrderStatus } = await import("@/lib/cashfree");
           const cfOrder = await getCashfreeOrderStatus(orderId);
-          if (cfOrder.order_status === "PAID") {
+          const normalizeTag = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50);
+          const cfUser =
+            cfOrder?.order_tags?.customerUid || cfOrder?.customer_details?.customer_id || "";
+          const cfCourse = cfOrder?.order_tags?.courseId || "";
+          const ownerMatches = !cfUser || normalizeTag(cfUser) === normalizeTag(uid);
+          const courseMatches = !cfCourse || normalizeTag(cfCourse) === normalizeTag(courseId);
+
+          if (
+            cfOrder.order_status === "PAID" &&
+            Number(cfOrder.order_amount) >= 29 &&
+            ownerMatches &&
+            courseMatches
+          ) {
             isVerified = true;
             if (
               cfOrder.customer_details?.customer_name &&
@@ -223,11 +299,7 @@ export async function POST(request: NextRequest) {
     }
 
     const formattedDate = formatDate(date);
-    const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-    const proto = request.headers.get("x-forwarded-proto") || "https";
-    const origin = host
-      ? `${proto}://${host}`
-      : process.env.NEXT_PUBLIC_APP_URL || "https://veyskill.in";
+    const origin = resolveSafeAppOrigin(request.headers);
 
     const verifyUrl = buildCanonicalCertificateUrl(
       certificateId,
@@ -235,8 +307,8 @@ export async function POST(request: NextRequest) {
         userName,
         courseTitle,
         issuedDate: formattedDate,
-        lessonCount,
-        quizScore,
+        lessonCount: effectiveLessonCount,
+        quizScore: effectiveQuizScore,
       },
       origin
     );
@@ -245,28 +317,36 @@ export async function POST(request: NextRequest) {
       id: certificateId,
       userName,
       courseTitle,
-      lessonCount: Math.max(0, Math.min(1000, lessonCount)),
-      quizScore: quizScore != null ? Math.max(0, Math.min(100, Math.round(quizScore))) : null,
+      lessonCount: effectiveLessonCount,
+      quizScore:
+        effectiveQuizScore != null
+          ? Math.max(0, Math.min(100, Math.round(effectiveQuizScore)))
+          : null,
       issuedDate: formattedDate,
       issuedTimestamp: date.toISOString(),
       verifyUrl,
       platform: "VeySkill",
     };
 
-    // 5. Save Immutable Credential to Firestore Registry (if configured)
+    // 5. Save Immutable Credential to Firestore Registry (both global & user registry)
     try {
-      const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
       if (isFirebaseAdminConfigured) {
-        await adminDb
-          .collection("certificates")
-          .doc(certificateId)
-          .set({
-            ...certificate,
-            uid: uid || null,
-            courseId: courseId || null,
-            orderId: orderId || null,
-            createdAt: date.toISOString(),
-          });
+        const recordPayload = {
+          ...certificate,
+          uid: uid || null,
+          courseId: courseId || null,
+          orderId: orderId || null,
+          createdAt: date.toISOString(),
+        };
+        await adminDb.collection("certificates").doc(certificateId).set(recordPayload);
+        if (uid) {
+          await adminDb
+            .collection("users")
+            .doc(uid)
+            .collection("certificates")
+            .doc(certificateId)
+            .set(recordPayload);
+        }
       }
     } catch (saveErr) {
       console.warn("[API] Certificate record save notice:", saveErr);

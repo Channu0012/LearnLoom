@@ -77,6 +77,12 @@ export interface LessonDoc {
   title: string;
   order: number; // 0-indexed
   thumbnailUrl: string;
+  /** Optional chapter start timestamp (seconds) for segmented long-form videos */
+  startSeconds?: number;
+  /** Optional chapter end timestamp (seconds) for segmented long-form videos */
+  endSeconds?: number;
+  /** Optional computed duration (seconds) of the chapter/lesson */
+  durationSeconds?: number;
 }
 
 // ── Progress document: users/{uid}/progress/{courseId} ────────────────────
@@ -149,6 +155,9 @@ export interface LessonInput {
   youtubeId: string;
   title: string;
   thumbnailUrl: string;
+  startSeconds?: number;
+  endSeconds?: number;
+  durationSeconds?: number;
 }
 
 // ── oEmbed response shape ──────────────────────────────────────────────────

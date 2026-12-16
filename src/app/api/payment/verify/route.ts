@@ -6,9 +6,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCashfreeOrderStatus } from "@/lib/cashfree";
 import { adminDb, isFirebaseAdminConfigured } from "@/lib/firebase-admin";
-import { checkRateLimit } from "@/lib/security";
+import { checkRateLimit, sanitizeInput } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
+
+const normalizeTag = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50);
 
 export async function POST(request: NextRequest) {
   try {
@@ -46,12 +48,35 @@ export async function POST(request: NextRequest) {
     // 3. Verify order status directly with Cashfree
     const orderStatus = await getCashfreeOrderStatus(orderId);
 
-    // If uid was delayed during client auth re-hydration, retrieve from Cashfree order
-    if (!uid && orderStatus?.customer_details?.customer_id) {
-      uid = String(orderStatus.customer_details.customer_id).trim();
+    // Authoritative ownership check against Cashfree order metadata
+    const cfCustomerId =
+      orderStatus?.order_tags?.customerUid ||
+      (orderStatus?.customer_details?.customer_id
+        ? String(orderStatus.customer_details.customer_id).trim()
+        : "");
+    const cfCourseId = orderStatus?.order_tags?.courseId
+      ? String(orderStatus.order_tags.courseId).trim()
+      : "";
+
+    if (uid && cfCustomerId && normalizeTag(uid) !== normalizeTag(cfCustomerId)) {
+      return NextResponse.json(
+        { error: "Forbidden: payment order belongs to a different user." },
+        { status: 403 }
+      );
     }
-    if (!courseId && orderStatus?.order_tags?.courseId) {
-      courseId = String(orderStatus.order_tags.courseId).trim();
+    if (courseId && cfCourseId && normalizeTag(courseId) !== normalizeTag(cfCourseId)) {
+      return NextResponse.json(
+        { error: "Forbidden: payment order belongs to a different course." },
+        { status: 403 }
+      );
+    }
+
+    // If uid was delayed during client auth re-hydration, retrieve from Cashfree order
+    if (!uid && cfCustomerId) {
+      uid = cfCustomerId;
+    }
+    if (!courseId && cfCourseId) {
+      courseId = cfCourseId;
     }
 
     if (!uid || !courseId) {
@@ -61,15 +86,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const isPaid = orderStatus.order_status === "PAID";
+    const isPaid = orderStatus.order_status === "PAID" && Number(orderStatus.order_amount) >= 29;
 
     // 4. Save/update payment record in Firestore (if Admin SDK configured)
     if (isFirebaseAdminConfigured) {
       try {
-        const customerName =
+        const customerName = sanitizeInput(
           (typeof orderStatus?.customer_details?.customer_name === "string"
             ? orderStatus.customer_details.customer_name.trim()
-            : "") || (typeof body.legalName === "string" ? body.legalName.trim() : "");
+            : "") || (typeof body.legalName === "string" ? body.legalName.trim() : ""),
+          100
+        );
 
         const paymentRef = adminDb.collection("payments").doc(orderId);
         const paymentSnap = await paymentRef.get();

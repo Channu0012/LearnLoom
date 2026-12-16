@@ -7,6 +7,7 @@ import { LeaderboardView } from "@/components/arena/LeaderboardView";
 import { FriendChallengeModal } from "@/components/arena/FriendChallengeModal";
 import { MultiplayerDuelArena } from "@/components/arena/MultiplayerDuelArena";
 import { type ArenaRoomDoc } from "@/lib/arena";
+import type { DomainType } from "@/lib/curriculumEngine";
 
 // ── Clean SVG Icons (Zero Emojis, Google Standard) ───────────────────────────
 
@@ -69,6 +70,12 @@ function ArenaHubInner() {
   );
   const [activeRoomId, setActiveRoomId] = useState<string | null>(roomParam || null);
   const [isChallengeModalOpen, setIsChallengeModalOpen] = useState(false);
+  const [challengeTopic, setChallengeTopic] = useState<DomainType>("react");
+
+  const openChallengeWithTopic = (topic?: DomainType) => {
+    if (topic) setChallengeTopic(topic);
+    setIsChallengeModalOpen(true);
+  };
 
   // Sync URL search params
   useEffect(() => {
@@ -184,7 +191,7 @@ function ArenaHubInner() {
           {activeTab === "arena" ? (
             <BattleArena
               onLeaderboardClick={() => setActiveTab("leaderboard")}
-              onChallengeFriendClick={() => setIsChallengeModalOpen(true)}
+              onChallengeFriendClick={openChallengeWithTopic}
             />
           ) : (
             <LeaderboardView onStartBattleClick={() => setIsChallengeModalOpen(true)} />
@@ -197,6 +204,7 @@ function ArenaHubInner() {
         isOpen={isChallengeModalOpen}
         onClose={() => setIsChallengeModalOpen(false)}
         onRoomReady={handleRoomReady}
+        initialTopic={challengeTopic}
       />
     </div>
   );

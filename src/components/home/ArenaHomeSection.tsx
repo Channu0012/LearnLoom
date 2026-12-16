@@ -9,7 +9,7 @@ import {
   type DisciplineBranch,
   LEADERBOARD_DATA,
 } from "@/lib/arena";
-import { createArenaRoom } from "@/lib/arenaBattle";
+import { createArenaRoom, getOrCreateArenaClientUid } from "@/lib/arenaBattle";
 import { useAuth } from "@/context/AuthContext";
 import type { DomainType } from "@/lib/curriculumEngine";
 
@@ -143,7 +143,7 @@ export function ArenaHomeSection() {
     try {
       const currentUserName =
         user?.displayName || (user?.email ? user.email.split("@")[0] : "Learner");
-      const currentUserUid = user?.uid || `guest-${Math.random().toString(36).substring(2, 9)}`;
+      const currentUserUid = getOrCreateArenaClientUid(user?.uid);
 
       const room = await createArenaRoom({
         topic: selectedTopic,

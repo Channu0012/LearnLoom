@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
 import { createCashfreeOrder, generateOrderId, getCashfreeConfig } from "@/lib/cashfree";
-import { checkRateLimit } from "@/lib/security";
+import { checkRateLimit, resolveSafeAppOrigin, sanitizeInput } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -34,11 +34,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
     }
 
-    const uid = typeof body.uid === "string" ? body.uid.trim() : "";
-    const courseId = typeof body.courseId === "string" ? body.courseId.trim() : "";
-    const courseTitle = typeof body.courseTitle === "string" ? body.courseTitle.trim() : "";
-    const customerName = typeof body.customerName === "string" ? body.customerName.trim() : "";
-    const customerEmail = typeof body.customerEmail === "string" ? body.customerEmail.trim() : "";
+    const uid = sanitizeInput(body.uid, 128);
+    const courseId = sanitizeInput(body.courseId, 128);
+    const courseTitle = sanitizeInput(body.courseTitle, 200);
+    const customerName = sanitizeInput(body.customerName, 100);
+    const customerEmail = sanitizeInput(body.customerEmail, 150);
     const customerPhone =
       typeof body.customerPhone === "string" ? body.customerPhone.trim() : "9999999999";
 
@@ -68,16 +68,7 @@ export async function POST(request: NextRequest) {
     const orderId = generateOrderId(uid, courseId);
 
     // 4. Build return URL — Cashfree payment gateway strictly mandates an https:// return_url
-    // Extract actual request host so return URL matches the exact domain the user is on
-    const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
-    const proto = request.headers.get("x-forwarded-proto") || "https";
-    let appUrl = "";
-    if (host && !host.includes("localhost") && !host.includes("127.0.0.1")) {
-      appUrl = `${proto}://${host}`;
-    }
-    if (!appUrl) {
-      appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://veyskill.in").trim();
-    }
+    let appUrl = resolveSafeAppOrigin(request.headers);
     if (
       !appUrl ||
       appUrl.startsWith("http://") ||

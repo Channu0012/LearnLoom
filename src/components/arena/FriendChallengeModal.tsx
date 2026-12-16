@@ -13,6 +13,7 @@ import {
   joinArenaRoom,
   getShareableChallengeUrl,
   getWhatsAppShareUrl,
+  getOrCreateArenaClientUid,
 } from "@/lib/arenaBattle";
 import type { DomainType } from "@/lib/curriculumEngine";
 
@@ -222,10 +223,15 @@ export function FriendChallengeModal({
   const [createdRoom, setCreatedRoom] = useState<ArenaRoomDoc | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Sync selected topic if prop changes
+  // Sync selected topic and reset previous room state whenever modal opens
   useEffect(() => {
-    if (initialTopic) {
-      setSelectedTopic(initialTopic);
+    if (isOpen) {
+      setCreatedRoom(null);
+      setErrorMsg(null);
+      setCopied(false);
+      if (initialTopic) {
+        setSelectedTopic(initialTopic);
+      }
     }
   }, [initialTopic, isOpen]);
 
@@ -247,7 +253,7 @@ export function FriendChallengeModal({
   if (!isOpen) return null;
 
   const currentUserName = user?.displayName || (user?.email ? user.email.split("@")[0] : "Learner");
-  const currentUserUid = user?.uid || `guest-${Math.random().toString(36).substring(2, 9)}`;
+  const currentUserUid = getOrCreateArenaClientUid(user?.uid);
 
   const handleCreateRoom = async () => {
     setIsCreating(true);

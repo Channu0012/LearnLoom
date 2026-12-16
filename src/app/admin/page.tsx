@@ -3,10 +3,10 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
-import { collection, getDocs, query, orderBy, doc, updateDoc, deleteDoc } from "firebase/firestore";
+import { collection, getDocs, query, orderBy, doc, updateDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import type { ReportDoc, CourseDoc } from "@/lib/types";
-import { getCourse } from "@/lib/firestore";
+import { getCourse, deleteCourse } from "@/lib/firestore";
 
 interface ReportWithCourse extends ReportDoc {
   course?: CourseDoc | null;
@@ -18,6 +18,7 @@ export default function AdminPage() {
   const [reports, setReports] = useState<ReportWithCourse[]>([]);
   const [fetching, setFetching] = useState(true);
   const [actionId, setActionId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!loading && (!user || !userDoc?.isAdmin)) {
@@ -66,10 +67,11 @@ export default function AdminPage() {
   };
 
   const handleDeleteCourse = async (report: ReportWithCourse) => {
-    if (!confirm("Permanently delete this course? This cannot be undone.")) return;
+    setConfirmDeleteId(null);
     setActionId(report.id);
     try {
-      await deleteDoc(doc(db, "courses", report.courseId));
+      // Cascading deletion removes nested lessons subcollection and invalidates caches
+      await deleteCourse(report.courseId);
       await updateDoc(doc(db, "reports", report.id), { status: "reviewed" });
       setReports((prev) =>
         prev.map((r) => (r.id === report.id ? { ...r, status: "reviewed" } : r))
@@ -195,14 +197,35 @@ export default function AdminPage() {
                   >
                     Unpublish course
                   </button>
-                  <button
-                    onClick={() => handleDeleteCourse(report)}
-                    disabled={actionId === report.id}
-                    className="btn-destructive text-sm px-3.5 py-2 min-h-[44px] inline-flex items-center justify-center"
-                    type="button"
-                  >
-                    {actionId === report.id ? "Working…" : "Delete course"}
-                  </button>
+                  {confirmDeleteId === report.id ? (
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        onClick={() => handleDeleteCourse(report)}
+                        disabled={actionId === report.id}
+                        className="btn-destructive text-sm px-3.5 py-2 min-h-[44px] inline-flex items-center justify-center"
+                        type="button"
+                      >
+                        {actionId === report.id ? "Deleting…" : "Confirm Permanent Delete"}
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(null)}
+                        disabled={actionId === report.id}
+                        className="btn-ghost text-sm px-3 py-2 min-h-[44px] inline-flex items-center justify-center"
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmDeleteId(report.id)}
+                      disabled={actionId === report.id}
+                      className="btn-destructive text-sm px-3.5 py-2 min-h-[44px] inline-flex items-center justify-center"
+                      type="button"
+                    >
+                      {actionId === report.id ? "Working…" : "Delete course"}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

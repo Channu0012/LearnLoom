@@ -33,6 +33,8 @@ import {
   validatePlaylistEducation,
 } from "@/lib/contentFilter";
 import { fetchYouTubeChannelInfo } from "@/lib/courseInstructor";
+import { LongVideoSplitter } from "@/components/courses/LongVideoSplitter";
+import { formatHumanDuration, formatSecondsTimestamp } from "@/lib/videoChapters";
 
 // ── Lesson row component ──────────────────────────────────────────────────
 
@@ -69,15 +71,30 @@ function LessonRow({
           className="w-16 h-10 sm:w-20 sm:h-12 object-cover rounded-lg flex-shrink-0 bg-muted border border-border/60"
         />
 
-        {/* Title */}
-        <input
-          type="text"
-          value={lesson.title}
-          onChange={(e) => onTitleChange(lesson.tempId, e.target.value)}
-          className="input flex-1 text-base sm:text-sm py-2 min-h-[44px]"
-          maxLength={LIMITS.LESSON_TITLE}
-          aria-label={`Lesson ${index + 1} title`}
-        />
+        {/* Title & Optional Chapter Window */}
+        <div className="flex-1 min-w-0 space-y-1">
+          <input
+            type="text"
+            value={lesson.title}
+            onChange={(e) => onTitleChange(lesson.tempId, e.target.value)}
+            className="input w-full text-base sm:text-sm py-2 min-h-[44px]"
+            maxLength={LIMITS.LESSON_TITLE}
+            aria-label={`Lesson ${index + 1} title`}
+          />
+          {typeof lesson.startSeconds === "number" && (
+            <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground px-1">
+              <span className="px-1.5 py-0.5 rounded bg-primary-500/10 text-primary-600 dark:text-primary-400 font-semibold">
+                {formatSecondsTimestamp(lesson.startSeconds)}
+                {typeof lesson.endSeconds === "number"
+                  ? `–${formatSecondsTimestamp(lesson.endSeconds)}`
+                  : "+"}
+              </span>
+              {typeof lesson.durationSeconds === "number" && lesson.durationSeconds > 0 && (
+                <span>· {formatHumanDuration(lesson.durationSeconds)}</span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Action buttons (Move & Remove) */}
@@ -182,8 +199,11 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
   const [fetchingVideo, setFetchingVideo] = useState(false);
   const [urlError, setUrlError] = useState("");
 
-  // Import mode state: 'single' | 'playlist' | 'batch'
-  const [importMode, setImportMode] = useState<"single" | "playlist" | "batch">("playlist");
+  // Import mode state: 'playlist' | 'split' | 'single' | 'batch'
+  const [importMode, setImportMode] = useState<"single" | "playlist" | "split" | "batch">(
+    "playlist"
+  );
+  const [splitInitialUrl, setSplitInitialUrl] = useState("");
 
   // Playlist import state
   const [playlistInput, setPlaylistInput] = useState("");
@@ -211,10 +231,18 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
   // Validation errors
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // Auto-import when redirected from homepage with ?url=
+  // Auto-import when redirected from homepage or My Courses (?url= or ?mode=split)
   useEffect(() => {
     if (initialUrlHandled || !searchParams || courseId) return;
     const paramUrl = searchParams.get("url");
+    const paramMode = searchParams.get("mode");
+
+    if (!paramUrl && paramMode === "split") {
+      setInitialUrlHandled(true);
+      setImportMode("split");
+      return;
+    }
+
     if (!paramUrl) return;
 
     setInitialUrlHandled(true);
@@ -231,6 +259,12 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
       setUrlError(
         "Commercial music tracks, albums, and auto-generated mixes cannot be imported. VeySkill is strictly for educational courses and masterclasses."
       );
+      return;
+    }
+
+    if (paramMode === "split" && extractYouTubeId(trimmed)) {
+      setImportMode("split");
+      setSplitInitialUrl(trimmed);
       return;
     }
 
@@ -288,12 +322,44 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
         }
       })();
     } else if (extractYouTubeId(trimmed)) {
-      setImportMode("single");
       setUrlInput(trimmed);
       (async () => {
         setFetchingVideo(true);
         setUrlError("");
         try {
+          // Inspect video length & chapters first so 2h-5h courses automatically open the Long Video Splitter
+          const chapRes = await fetch(`/api/youtube/chapters?url=${encodeURIComponent(trimmed)}`);
+          if (chapRes.ok) {
+            const chapData = (await chapRes.json()) as {
+              videoId?: string;
+              title?: string;
+              channelName?: string;
+              channelUrl?: string;
+              durationSeconds?: number;
+              chapters?: Array<unknown>;
+              blocked?: boolean;
+              error?: string;
+            };
+            const isLongOrChaptered =
+              (chapData.durationSeconds ?? 0) >= 2700 || (chapData.chapters?.length ?? 0) >= 3;
+
+            if (!chapData.blocked && isLongOrChaptered) {
+              setImportMode("split");
+              setSplitInitialUrl(trimmed);
+              if (!title.trim() && chapData.title) {
+                setTitle(chapData.title.slice(0, LIMITS.COURSE_TITLE));
+              }
+              if (chapData.channelName) {
+                setChannelTitle(chapData.channelName);
+              }
+              if (chapData.channelUrl) {
+                setChannelUrl(chapData.channelUrl);
+              }
+              return;
+            }
+          }
+
+          setImportMode("single");
           const res = await fetch(`/api/oembed?url=${encodeURIComponent(trimmed)}`);
           const data = await res.json();
           if (!res.ok || data.blocked || data.error || !data.videoId) {
@@ -363,6 +429,11 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
             youtubeId: l.youtubeId,
             title: l.title,
             thumbnailUrl: l.thumbnailUrl,
+            ...(typeof l.startSeconds === "number" ? { startSeconds: l.startSeconds } : {}),
+            ...(typeof l.endSeconds === "number" ? { endSeconds: l.endSeconds } : {}),
+            ...(typeof l.durationSeconds === "number"
+              ? { durationSeconds: l.durationSeconds }
+              : {}),
           }))
         );
         // If legacy course is missing authentic channelTitle, resolve it from first lesson
@@ -383,6 +454,35 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
       }
     })();
   }, [courseId, user?.uid, router]);
+
+  // ── Apply Split Study Plan from LongVideoSplitter ──────────────────────
+  const handleApplySplitPlan = useCallback(
+    (payload: {
+      videoId: string;
+      videoTitle: string;
+      channelName?: string;
+      channelUrl?: string;
+      thumbnailUrl: string;
+      descriptionSnippet?: string;
+      lessons: LessonInput[];
+    }) => {
+      if (!title.trim() && payload.videoTitle) {
+        setTitle(payload.videoTitle.slice(0, LIMITS.COURSE_TITLE));
+      }
+      if (!description.trim() && payload.descriptionSnippet) {
+        setDescription(payload.descriptionSnippet.slice(0, LIMITS.COURSE_DESCRIPTION));
+      }
+      if (payload.channelName) {
+        setChannelTitle((prev) => prev || payload.channelName!);
+      }
+      if (payload.channelUrl) {
+        setChannelUrl((prev) => prev || payload.channelUrl!);
+      }
+      setLessons((prev) => [...prev, ...payload.lessons]);
+      setErrors((prev) => ({ ...prev, lessons: "" }));
+    },
+    [title, description]
+  );
 
   // ── 1-Click Import Full YouTube Playlist ────────────────────────────────
   const handleImportPlaylist = useCallback(
@@ -804,6 +904,15 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
           title: lesson.title.trim().slice(0, LIMITS.LESSON_TITLE),
           order: i,
           thumbnailUrl: lesson.thumbnailUrl,
+          ...(typeof lesson.startSeconds === "number"
+            ? { startSeconds: Math.max(0, Math.round(lesson.startSeconds)) }
+            : {}),
+          ...(typeof lesson.endSeconds === "number"
+            ? { endSeconds: Math.max(0, Math.round(lesson.endSeconds)) }
+            : {}),
+          ...(typeof lesson.durationSeconds === "number"
+            ? { durationSeconds: Math.max(0, Math.round(lesson.durationSeconds)) }
+            : {}),
         }));
         await batchSetLessons(id, lessonDocs);
         if (status === "published") {
@@ -1087,6 +1196,34 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
               </button>
               <button
                 type="button"
+                onClick={() => setImportMode("split")}
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 flex-1 sm:flex-initial cursor-pointer ${
+                  importMode === "split"
+                    ? "bg-teal-600 text-white shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <polyline points="12 6 12 12 16 14" />
+                </svg>
+                <span>Long Video → Playlist</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-teal-500/20 text-current font-extrabold uppercase">
+                  Smart
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setImportMode("single")}
                 className={`min-h-[44px] px-3.5 py-2 rounded-lg transition-all flex-1 sm:flex-initial inline-flex items-center justify-center cursor-pointer ${
                   importMode === "single"
@@ -1207,6 +1344,11 @@ export function CourseEditor({ courseId }: CourseEditorProps) {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Mode 2: Long-Form Video -> Structured Study Playlist */}
+          {importMode === "split" && (
+            <LongVideoSplitter initialUrl={splitInitialUrl} onApplyPlan={handleApplySplitPlan} />
           )}
 
           {/* Mode 2: Single Video Add */}

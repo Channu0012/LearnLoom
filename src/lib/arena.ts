@@ -667,6 +667,15 @@ export interface ArenaParticipant {
   updatedAt: number;
 }
 
+export interface ArenaSealedQuestion {
+  question: string;
+  options: string[];
+  challengeToken?: string;
+  // Optional fallback fields only used in offline/unit-test environments
+  correctIndex?: number;
+  explanation?: string;
+}
+
 export interface ArenaRoomDoc {
   id: string; // e.g. "VS-8K49A"
   hostUid: string;
@@ -678,5 +687,6 @@ export interface ArenaRoomDoc {
   createdAt: number;
   startedAt?: number;
   questionIds?: string[];
+  questions?: ArenaSealedQuestion[];
   participants: Record<string, ArenaParticipant>;
 }

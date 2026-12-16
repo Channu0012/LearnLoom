@@ -6,37 +6,22 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { extractYouTubeId } from "@/lib/constants";
 import { validateEducationalContent } from "@/lib/contentFilter";
+import { checkRateLimitDistributed } from "@/lib/security";
 import type { OEmbedResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-// Simple in-memory rate limiter (per-IP, resets on cold start)
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-const RPM_LIMIT = parseInt(process.env.OEMBED_RATE_LIMIT_RPM ?? "30", 10);
-
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(ip);
-
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + 60_000 });
-    return true;
-  }
-
-  if (entry.count >= RPM_LIMIT) return false;
-
-  entry.count += 1;
-  return true;
-}
+const RPM_LIMIT = Math.max(1, parseInt(process.env.OEMBED_RATE_LIMIT_RPM ?? "30", 10) || 30);
 
 export async function GET(request: NextRequest) {
-  // Rate limiting
+  // Distributed/bounded rate limiting
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  const rate = await checkRateLimitDistributed(ip, "youtube-oembed", RPM_LIMIT, 60_000);
 
-  if (!checkRateLimit(ip)) {
+  if (!rate.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please wait a moment before trying again." },
-      { status: 429 }
+      { status: 429, headers: { "Retry-After": String(rate.resetInSeconds) } }
     );
   }
 

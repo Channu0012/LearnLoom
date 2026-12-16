@@ -11,6 +11,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { generatePdfCertificate, formatExecutiveCourseTitle } from "@/lib/pdfCertificate";
 import { OfficialCertificateView } from "@/components/courses/OfficialCertificateView";
 import { saveUserCertificate } from "@/lib/firestore";
+import { auth } from "@/lib/firebase";
 
 interface CertificateData {
   id: string;
@@ -127,9 +128,15 @@ export function CertificateModal({
           : null) ||
         "";
 
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
       const res = await fetch("/api/certificate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           userName: targetUserName,
           courseTitle: executiveTitle,

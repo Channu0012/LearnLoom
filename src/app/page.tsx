@@ -526,7 +526,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* ── 1.5. Student Quick Access Bar (Courses, Arena, Interview, Explore) ── */}
+      {/* ── 1.5. Student Quick Access Bar (Courses, Arena, Explore) ─────────── */}
       <HomeQuickAccessBar />
 
       {/* ── 2. How It Works (Clean 3-Step Architecture) ──────────────────── */}

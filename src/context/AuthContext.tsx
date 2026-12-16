@@ -24,6 +24,7 @@ import { createUserDoc, getUser } from "@/lib/firestore";
 import type { UserDoc } from "@/lib/types";
 import { LIMITS } from "@/lib/constants";
 import { isDisposableEmail, validateSecurePassword, sanitizeDisplayName } from "@/lib/security";
+import { hydrateStreakFromServer } from "@/lib/streak";
 
 export type AuthModalMode = "signin" | "signup" | "forgot";
 
@@ -164,6 +165,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
             if (doc) {
               setUserDoc(doc);
+              hydrateStreakFromServer({
+                currentStreak: doc.currentStreak,
+                xp: doc.xp,
+              });
             }
           } catch {
             // Keep optimisticDoc active

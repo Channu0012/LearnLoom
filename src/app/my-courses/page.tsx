@@ -274,6 +274,26 @@ export default function MyCoursesPage() {
               <span>Build a Course Free</span>
             </Link>
 
+            <Link
+              href="/create?mode=split"
+              className="btn-ghost w-full sm:w-auto px-6 py-3 text-sm font-heading font-bold border border-teal-500/35 bg-teal-500/8 hover:bg-teal-500/15 transition-all inline-flex items-center justify-center gap-2"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+              <span>Split 2h–5h Video</span>
+            </Link>
+
             <button
               type="button"
               onClick={() => openAuthModal("signin")}
@@ -514,6 +534,34 @@ export default function MyCoursesPage() {
 
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           <Link
+            href="/create?mode=split"
+            className="btn-ghost px-4 py-3 text-sm inline-flex items-center gap-2 border border-primary-500/30 bg-primary-500/5 hover:bg-primary-500/15 hover:border-primary-500/50 transition-all min-h-[44px] rounded-xl shadow-xs group"
+            title="Convert any 2-hour to 10-hour mega-video into a structured lesson playlist"
+          >
+            <span className="w-5 h-5 rounded-lg bg-primary-500/20 text-primary-600 dark:text-primary-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+            </span>
+            <span className="font-heading font-semibold text-foreground">
+              Long Video → Playlist
+            </span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-primary-500/20 text-primary-700 dark:text-primary-300 font-bold">
+              Smart
+            </span>
+          </Link>
+
+          <Link
             href="/quick-watch"
             className="btn-ghost px-4 py-3 text-sm inline-flex items-center gap-2 border border-teal-500/30 bg-teal-500/5 hover:bg-teal-500/15 hover:border-teal-500/50 transition-all min-h-[44px] rounded-xl shadow-xs group"
             title="Watch YouTube playlists in distraction-free Focus Theatre"
@@ -701,6 +749,26 @@ export default function MyCoursesPage() {
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
               <span>Create Course Now</span>
+            </Link>
+
+            <Link
+              href="/create?mode=split"
+              className="btn-ghost px-5 py-3 text-sm inline-flex items-center gap-2 border border-primary-500/35 bg-primary-500/5 hover:bg-primary-500/15 min-h-[48px] rounded-xl"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+              <span>Split 2h–5h Video into Playlist</span>
             </Link>
 
             <Link

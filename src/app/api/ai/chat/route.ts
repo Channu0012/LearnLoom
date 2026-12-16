@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import { NextRequest, NextResponse } from "next/server";
 import { askStudyCompanion } from "@/lib/gemini";
-import { checkRateLimit, sanitizeInput } from "@/lib/security";
+import { checkRateLimitDistributed, sanitizeInput } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
       "127.0.0.1";
 
     // Rate limiting: Max 20 queries per minute per IP
-    const rate = checkRateLimit(ip, "ai-chat", 20, 60_000);
+    const rate = await checkRateLimitDistributed(ip, "ai-chat", 20, 60_000);
     if (!rate.allowed) {
       return NextResponse.json(
         {

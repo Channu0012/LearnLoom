@@ -85,7 +85,7 @@ export function HeroConverterBar() {
                 setUrl(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="Paste any YouTube playlist or video URL…"
+              placeholder="Paste any YouTube playlist or 2h–5h course video URL…"
               className="w-full bg-transparent text-foreground placeholder:text-muted-foreground text-sm sm:text-base outline-none font-body disabled:opacity-60"
               aria-label="YouTube playlist or video URL"
             />

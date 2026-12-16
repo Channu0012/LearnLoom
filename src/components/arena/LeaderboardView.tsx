@@ -130,6 +130,7 @@ import {
   getRankTier,
   type LeaderboardStudent,
   LEADERBOARD_DATA,
+  BATTLE_TOPICS,
 } from "@/lib/arena";
 export { type RankTier, RANK_TIERS, getRankTier, type LeaderboardStudent, LEADERBOARD_DATA };
 
@@ -271,14 +272,15 @@ export function LeaderboardView({ onStartBattleClick }: LeaderboardViewProps) {
           <select
             value={topicFilter}
             onChange={(e) => setTopicFilter(e.target.value)}
+            aria-label="Filter leaderboard by discipline"
             className="text-xs bg-card border border-border rounded-xl px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-teal-500"
           >
             <option value="all">All Disciplines</option>
-            <option value="react">React &amp; Next.js</option>
-            <option value="javascript">JavaScript ES6+</option>
-            <option value="python">Python Core</option>
-            <option value="database">SQL &amp; Databases</option>
-            <option value="algorithms">DSA &amp; Algorithms</option>
+            {BATTLE_TOPICS.map((topic) => (
+              <option key={topic.id} value={topic.id}>
+                {topic.label}
+              </option>
+            ))}
           </select>
         </div>
       </div>

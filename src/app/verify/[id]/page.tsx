@@ -1,10 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import {
-  normalizeCertificateId,
-  verifyCertificateId,
-  BENCHMARK_CERTIFICATES,
-} from "@/lib/security";
+import { normalizeCertificateId, BENCHMARK_CERTIFICATES } from "@/lib/security";
 import { formatExecutiveCourseTitle } from "@/lib/pdfCertificate";
 import { OfficialCertificateView } from "@/components/courses/OfficialCertificateView";
 import { VerifyPdfDownloadButton } from "@/components/verify/VerifyPdfDownloadButton";
@@ -227,9 +223,9 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
     }
   }
 
-  // 2. Check benchmark registry fallback
+  // 2. Check benchmark registry fallback (never let query strings override official benchmark metadata)
   const benchmark = BENCHMARK_CERTIFICATES[cleanId];
-  if (benchmark && !certRecord && !queryName) {
+  if (benchmark && !certRecord) {
     certRecord = {
       userName: benchmark.userName,
       courseTitle: benchmark.courseTitle,
@@ -256,20 +252,12 @@ export default async function VerifyCertificatePage({ params, searchParams }: Pr
     );
   }
 
-  // 4. ID checksum validation
-  const verification = verifyCertificateId(cleanId);
-
   // A certificate is ONLY valid if:
   // - It is registered in Firestore DB, OR
   // - It is in the official benchmark registry, OR
-  // - It has a cryptographically signed URL payload, OR
-  // - It has a valid format ID WITH explicit query name and course.
-  // If an unissued ID is visited without record/payload, it displays Not Found (never a fake placeholder).
-  const isValid =
-    isDbVerified ||
-    Boolean(benchmark) ||
-    isSignedPayload ||
-    (verification.isValid && Boolean(queryName && queryCourse));
+  // - It has a cryptographically HMAC-signed URL payload (`sig`).
+  // Unsigned `?n=...&c=...` tampering on arbitrary IDs is strictly rejected.
+  const isValid = isDbVerified || Boolean(benchmark) || isSignedPayload;
 
   const recipientName = certRecord?.userName || queryName || (benchmark ? benchmark.userName : "");
   const rawCourseTitle =

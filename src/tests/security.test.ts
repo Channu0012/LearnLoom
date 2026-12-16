@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   checkRateLimit,
+  checkRateLimitDistributed,
+  sealArenaAnswer,
+  unsealArenaAnswer,
   sanitizeInput,
   escapeXml,
   generateSecureCertificateId,
@@ -11,6 +14,7 @@ import {
   signCertificatePayload,
   verifyCertificatePayloadSignature,
   buildCanonicalCertificateUrl,
+  resolveSafeAppOrigin,
 } from "@/lib/security";
 
 describe("Security Engine Tests (Z++ Enterprise Protection)", () => {
@@ -162,6 +166,56 @@ describe("Security Engine Tests (Z++ Enterprise Protection)", () => {
       expect(clean).toBe("Alex");
       expect(clean).not.toContain("<script>");
       expect(clean).not.toContain("\u200B");
+    });
+
+    it("resolves trusted origins and rejects spoofed host headers", () => {
+      const mkHeaders = (map: Record<string, string>) =>
+        ({
+          get: (k: string) => map[k.toLowerCase()] ?? null,
+        }) as Pick<Headers, "get">;
+
+      expect(resolveSafeAppOrigin(mkHeaders({ "x-forwarded-host": "evil.attacker.com" }))).toBe(
+        "https://veyskill.in"
+      );
+      expect(resolveSafeAppOrigin(mkHeaders({ host: "veyskill.in" }))).toBe("https://veyskill.in");
+      expect(
+        resolveSafeAppOrigin(mkHeaders({ "x-forwarded-host": "learnloom-preview.vercel.app" }))
+      ).toBe("https://learnloom-preview.vercel.app");
+      expect(resolveSafeAppOrigin(mkHeaders({ host: "localhost:3000" }))).toBe(
+        "http://localhost:3000"
+      );
+    });
+  });
+
+  describe("Arena Answer Sealing & Distributed Rate Limiter", () => {
+    it("seals and unseals Arena answer payloads with tamper protection", () => {
+      const token = sealArenaAnswer({
+        correctIndex: 2,
+        explanation: "Binary search runs in O(log n) sorted time.",
+      });
+      expect(token.split(".").length).toBe(3);
+
+      const unsealed = unsealArenaAnswer(token);
+      expect(unsealed).toEqual({
+        correctIndex: 2,
+        explanation: "Binary search runs in O(log n) sorted time.",
+      });
+
+      // Tampering with ciphertext or auth tag must fail decryption
+      const tampered = token.slice(0, -2) + (token.endsWith("AA") ? "BB" : "AA");
+      expect(unsealArenaAnswer(tampered)).toBeNull();
+      expect(unsealArenaAnswer("invalid.token")).toBeNull();
+    });
+
+    it("falls back cleanly to bounded in-memory rate limiting when Redis env is unset", async () => {
+      const id = "dist-test-" + Math.random();
+      const r1 = await checkRateLimitDistributed(id, "arena-test", 2, 60_000);
+      const r2 = await checkRateLimitDistributed(id, "arena-test", 2, 60_000);
+      const r3 = await checkRateLimitDistributed(id, "arena-test", 2, 60_000);
+
+      expect(r1.allowed).toBe(true);
+      expect(r2.allowed).toBe(true);
+      expect(r3.allowed).toBe(false);
     });
   });
 });

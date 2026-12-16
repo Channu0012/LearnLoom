@@ -25,7 +25,7 @@ import {
   type QueryConstraint,
   type FieldValue,
 } from "firebase/firestore";
-import { db } from "./firebase";
+import { auth, db } from "./firebase";
 import { COLLECTIONS, PAGE_SIZE, DOUBT_LIMITS } from "./constants";
 import { type LeaderboardStudent, LEADERBOARD_DATA } from "./arena";
 import { recordStudyActivity } from "./streak";
@@ -91,6 +91,7 @@ export async function createUserDoc(
     doc(db, COLLECTIONS.USERS, uid),
     {
       ...data,
+      xp: data.xp ?? 0,
       createdAt: serverTimestamp(),
       isAdmin: false,
     },
@@ -787,6 +788,26 @@ export async function toggleUpvoteAnswer(
   }
 }
 
+/**
+ * Sends a signed reward update to /api/arena/reward using the current Firebase Auth token.
+ */
+async function postArenaReward(payload: Record<string, unknown>): Promise<void> {
+  try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    await fetch("/api/arena/reward", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Non-blocking background sync
+  }
+}
+
 /** Mark an answer as the solution (only doubt author can do this) */
 export async function markAnswerAsSolution(
   doubtId: string,
@@ -805,28 +826,16 @@ export async function markAnswerAsSolution(
     updatedAt: serverTimestamp(),
   });
   // Safely award helper score (+15) and increment studentsHelped via server API
-  try {
-    await fetch("/api/arena/reward", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        uid: answerAuthorId,
-        delta: DOUBT_LIMITS.HELPER_SCORE_SOLUTION,
-        incrementStudentsHelped: true,
-      }),
-    });
-  } catch {}
+  await postArenaReward({
+    uid: answerAuthorId,
+    delta: DOUBT_LIMITS.HELPER_SCORE_SOLUTION,
+    incrementStudentsHelped: true,
+  });
 }
 
 /** Add/subtract helper score for a user */
 export async function addHelperScore(uid: string, delta: number): Promise<void> {
-  try {
-    await fetch("/api/arena/reward", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uid, delta }),
-    });
-  } catch {}
+  await postArenaReward({ uid, delta });
 }
 
 /** Get helper score for a user */
@@ -974,17 +983,28 @@ export function subscribeAnswers(
   }
 }
 
-/** Real-time subscriber for verified leaderboard standings (Real data from users collection) */
+/** Real-time subscriber for verified leaderboard standings (indexed Top 20 + server projection) */
 export function subscribeLeaderboard(
   callback: (_students: LeaderboardStudent[]) => void
 ): () => void {
+  // Fetch authoritative server-projected Top 20 first (works globally regardless of user count)
+  if (typeof window !== "undefined") {
+    fetch("/api/leaderboard")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.students && Array.isArray(data.students) && data.students.length > 0) {
+          callback(data.students);
+        }
+      })
+      .catch(() => {});
+  }
+
   try {
-    const q = query(collection(db, COLLECTIONS.USERS), limit(100));
+    const q = query(collection(db, COLLECTIONS.USERS), orderBy("xp", "desc"), limit(20));
     return onSnapshot(
       q,
       (snapshot) => {
         if (snapshot.empty) {
-          callback(LEADERBOARD_DATA);
           return;
         }
 
@@ -1058,7 +1078,7 @@ export function subscribeLeaderboard(
   }
 }
 
-/** Record user 1v1 battle result and update XP / stats in real time */
+/** Record user 1v1 battle result and update XP / stats atomically via server authority */
 export async function recordUserBattleResult(
   uid: string,
   result: {
@@ -1067,50 +1087,21 @@ export async function recordUserBattleResult(
     userScore: number;
   }
 ): Promise<void> {
-  // Sync main app streak + XP so header and profile update synchronously
+  // Sync main app streak + XP locally so header and profile update synchronously
   let unifiedStreak = 1;
   try {
     const activity = recordStudyActivity(result.xpEarned);
     unifiedStreak = activity.streak;
   } catch {}
 
-  // 1. Client-side optimistic update to users/{uid}
-  try {
-    const userRef = doc(db, COLLECTIONS.USERS, uid);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
-      const prev = userSnap.data() as UserDoc;
-      const prevXp = prev.xp || 0;
-      const prevPlayed = prev.battlesPlayed || 0;
-      const prevWon = prev.battlesWon || 0;
-      const prevBattleStreak = prev.battleStreak || 0;
-      const newBattleStreak = result.outcome === "victory" ? prevBattleStreak + 1 : 0;
-
-      await updateDoc(userRef, {
-        xp: prevXp + result.xpEarned,
-        battlesPlayed: prevPlayed + 1,
-        battlesWon: prevWon + (result.outcome === "victory" ? 1 : 0),
-        battleStreak: newBattleStreak,
-        currentStreak: unifiedStreak,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    console.warn("Client-side user battle update failed, relying on server reward:", err);
-  }
-
-  // 2. Authoritative server-side update via /api/arena/reward
-  try {
-    await fetch("/api/arena/reward", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        uid,
-        xpDelta: result.xpEarned,
-        incrementBattlesPlayed: true,
-        incrementBattlesWon: result.outcome === "victory",
-        streak: result.outcome === "victory" ? undefined : 0,
-      }),
-    });
-  } catch {}
+  // Single authoritative server-side update (eliminates client/server double-counting)
+  await postArenaReward({
+    uid,
+    xpDelta: result.xpEarned,
+    incrementBattlesPlayed: true,
+    incrementBattlesWon: result.outcome === "victory",
+    incrementBattleStreak: result.outcome === "victory",
+    streak: result.outcome === "victory" ? undefined : 0,
+    currentStreak: unifiedStreak,
+  });
 }

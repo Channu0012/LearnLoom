@@ -203,6 +203,50 @@ export function recordStudyActivity(xpEarned = 10): ActivityResult {
   };
 }
 
+/**
+ * Hydrates local streak & XP storage from an authoritative server UserDoc snapshot
+ * on sign-in / reload so cross-device progress merges monotonically without regressions.
+ */
+export function hydrateStreakFromServer(serverData: {
+  currentStreak?: number;
+  totalXp?: number;
+  xp?: number;
+}): StreakData {
+  const local = getStreakData();
+  const serverXp = Math.max(
+    typeof serverData.xp === "number" ? serverData.xp : 0,
+    typeof serverData.totalXp === "number" ? serverData.totalXp : 0
+  );
+  const serverStreak = typeof serverData.currentStreak === "number" ? serverData.currentStreak : 0;
+
+  const mergedStreak = Math.max(local.currentStreak || 0, serverStreak);
+  const mergedXp = Math.max(local.totalXp || 0, serverXp);
+
+  if (mergedStreak === local.currentStreak && mergedXp === local.totalXp) {
+    return local;
+  }
+
+  const today = getLocalDateString();
+  const merged: StreakData = {
+    ...local,
+    currentStreak: mergedStreak,
+    bestStreak: Math.max(local.bestStreak || 0, mergedStreak),
+    totalXp: mergedXp,
+    lastActiveDate: local.lastActiveDate || (mergedStreak > 0 ? today : ""),
+  };
+
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      window.dispatchEvent(new CustomEvent("veyskill:streak-updated", { detail: merged }));
+    } catch {
+      // Storage quota or restricted environment
+    }
+  }
+
+  return merged;
+}
+
 export function getRankBadge(xp: number): { rank: string; color: string } {
   if (xp >= 2000) return { rank: "Grandmaster", color: "text-purple-600 dark:text-purple-400" };
   if (xp >= 1000) return { rank: "Master", color: "text-amber-600 dark:text-amber-400" };

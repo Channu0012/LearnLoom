@@ -122,12 +122,16 @@ export function ShareModal({ isOpen, onClose, title, url }: ShareModalProps) {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 animate-fade-in"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-md bg-card border-2 border-border rounded-3xl shadow-2xl overflow-y-auto max-h-[90dvh] animate-scale-up"
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-modal-title"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between p-5 border-b border-border/80">

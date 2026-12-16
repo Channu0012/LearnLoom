@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
 import {
   getCourse,
@@ -22,18 +23,39 @@ import {
 } from "@/lib/firestore";
 import { LIMITS } from "@/lib/constants";
 import type { CourseDoc, LessonDoc, SerializedCourseDoc } from "@/lib/types";
-import { ShareModal } from "@/components/ui/ShareModal";
 import { CourseNotes } from "@/components/courses/CourseNotes";
 import { CourseAdBanner } from "@/components/ads/CourseAdBanner";
 import { recordStudyActivity } from "@/lib/streak";
-import { QuizModal } from "@/components/courses/QuizModal";
-import { StudyCompanion } from "@/components/courses/StudyCompanion";
-import { CertificateModal } from "@/components/courses/CertificateModal";
-import { PaymentGate } from "@/components/courses/PaymentGate";
 import { StreakDashboard } from "@/components/courses/StreakDashboard";
 import { checkCertificateEligibility } from "@/lib/curriculumEngine";
-import { InPlayerCodeScratchpad } from "@/components/courses/InPlayerCodeScratchpad";
 import { useCourseInstructor } from "@/lib/courseInstructor";
+import { formatHumanDuration, formatSecondsTimestamp } from "@/lib/videoChapters";
+
+const ShareModal = dynamic(
+  () => import("@/components/ui/ShareModal").then((mod) => mod.ShareModal),
+  { ssr: false }
+);
+const QuizModal = dynamic(
+  () => import("@/components/courses/QuizModal").then((mod) => mod.QuizModal),
+  { ssr: false }
+);
+const StudyCompanion = dynamic(
+  () => import("@/components/courses/StudyCompanion").then((mod) => mod.StudyCompanion),
+  { ssr: false }
+);
+const CertificateModal = dynamic(
+  () => import("@/components/courses/CertificateModal").then((mod) => mod.CertificateModal),
+  { ssr: false }
+);
+const PaymentGate = dynamic(
+  () => import("@/components/courses/PaymentGate").then((mod) => mod.PaymentGate),
+  { ssr: false }
+);
+const InPlayerCodeScratchpad = dynamic(
+  () =>
+    import("@/components/courses/InPlayerCodeScratchpad").then((mod) => mod.InPlayerCodeScratchpad),
+  { ssr: false }
+);
 
 interface CoursePageClientProps {
   courseId: string;
@@ -1478,7 +1500,16 @@ function CoursePlayerContent({
               <iframe
                 ref={iframeRef}
                 key={activeLesson.id}
-                src={`https://www.youtube-nocookie.com/embed/${activeLesson.youtubeId}?autoplay=1&rel=0&modestbranding=1&controls=1&showinfo=0&iv_load_policy=3&fs=1&playsinline=1&enablejsapi=1`}
+                src={`https://www.youtube-nocookie.com/embed/${activeLesson.youtubeId}?autoplay=1&rel=0&modestbranding=1&controls=1&showinfo=0&iv_load_policy=3&fs=1&playsinline=1&enablejsapi=1${
+                  typeof activeLesson.startSeconds === "number" && activeLesson.startSeconds > 0
+                    ? `&start=${Math.round(activeLesson.startSeconds)}`
+                    : ""
+                }${
+                  typeof activeLesson.endSeconds === "number" &&
+                  activeLesson.endSeconds > (activeLesson.startSeconds ?? 0)
+                    ? `&end=${Math.round(activeLesson.endSeconds)}`
+                    : ""
+                }`}
                 title={activeLesson.title}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                 allowFullScreen
@@ -1502,12 +1533,34 @@ function CoursePlayerContent({
                 </svg>
                 Key Checkpoints:
               </span>
-              {[
-                { label: "00:00 Intro", sec: 0 },
-                { label: "05:00 Architecture", sec: 300 },
-                { label: "15:00 Implementation", sec: 900 },
-                { label: "25:00 Summary & Review", sec: 1500 },
-              ].map((cp) => (
+              {(() => {
+                const segStart = Math.max(0, activeLesson.startSeconds ?? 0);
+                const segEnd = activeLesson.endSeconds;
+                if (typeof segEnd === "number" && segEnd > segStart + 30) {
+                  const span = segEnd - segStart;
+                  return [
+                    { label: `${formatSecondsTimestamp(segStart)} Start`, sec: segStart },
+                    {
+                      label: `${formatSecondsTimestamp(Math.round(segStart + span * 0.25))} Core`,
+                      sec: Math.round(segStart + span * 0.25),
+                    },
+                    {
+                      label: `${formatSecondsTimestamp(Math.round(segStart + span * 0.5))} Midpoint`,
+                      sec: Math.round(segStart + span * 0.5),
+                    },
+                    {
+                      label: `${formatSecondsTimestamp(Math.round(segStart + span * 0.75))} Practice`,
+                      sec: Math.round(segStart + span * 0.75),
+                    },
+                  ];
+                }
+                return [
+                  { label: "00:00 Intro", sec: 0 },
+                  { label: "05:00 Architecture", sec: 300 },
+                  { label: "15:00 Implementation", sec: 900 },
+                  { label: "25:00 Summary & Review", sec: 1500 },
+                ];
+              })().map((cp) => (
                 <button
                   key={cp.label}
                   type="button"
@@ -2892,7 +2945,10 @@ function CoursePlayerContent({
                             )}
                             {!isDone && !isLoadingThis && (
                               <div className="absolute bottom-1 right-1 bg-black/80 text-white text-[9px] font-mono px-1 rounded">
-                                #{idx + 1}
+                                {typeof lesson.durationSeconds === "number" &&
+                                lesson.durationSeconds > 0
+                                  ? formatHumanDuration(lesson.durationSeconds)
+                                  : `#${idx + 1}`}
                               </div>
                             )}
                           </div>
@@ -2920,6 +2976,14 @@ function CoursePlayerContent({
                                 </div>
                               ) : (
                                 <span>Lesson {idx + 1}</span>
+                              )}
+                              {typeof lesson.startSeconds === "number" && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-muted text-foreground/75">
+                                  {formatSecondsTimestamp(lesson.startSeconds)}
+                                  {typeof lesson.endSeconds === "number"
+                                    ? `–${formatSecondsTimestamp(lesson.endSeconds)}`
+                                    : ""}
+                                </span>
                               )}
                               {isDone && (
                                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[10px]">
@@ -3131,10 +3195,13 @@ function CoursePlayerContent({
                             </svg>
                           </div>
                         )}
-                        {/* Lesson number badge */}
+                        {/* Lesson number / duration badge */}
                         {!isDone && !isLoadingThis && (
                           <div className="absolute bottom-1 right-1 bg-black/75 text-white text-[10px] font-heading font-bold px-1.5 py-0.5 rounded shadow-sm">
-                            {globalIdx + 1}
+                            {typeof lesson.durationSeconds === "number" &&
+                            lesson.durationSeconds > 0
+                              ? formatHumanDuration(lesson.durationSeconds)
+                              : globalIdx + 1}
                           </div>
                         )}
                       </div>
@@ -3166,6 +3233,14 @@ function CoursePlayerContent({
                                 <span className="w-0.5 bg-primary-500 rounded-full animate-soundwave-3" />
                               </div>
                               <span>Playing Now</span>
+                              {typeof lesson.startSeconds === "number" && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-muted text-foreground/75 font-normal">
+                                  {formatSecondsTimestamp(lesson.startSeconds)}
+                                  {typeof lesson.endSeconds === "number"
+                                    ? `–${formatSecondsTimestamp(lesson.endSeconds)}`
+                                    : ""}
+                                </span>
+                              )}
                               {isDone && (
                                 <>
                                   <span className="text-muted-foreground">·</span>
@@ -3188,6 +3263,14 @@ function CoursePlayerContent({
                                 <polygon points="5 3 19 12 5 21 5 3" />
                               </svg>
                               <span>Lesson {globalIdx + 1}</span>
+                              {typeof lesson.startSeconds === "number" && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-muted text-foreground/75">
+                                  {formatSecondsTimestamp(lesson.startSeconds)}
+                                  {typeof lesson.endSeconds === "number"
+                                    ? `–${formatSecondsTimestamp(lesson.endSeconds)}`
+                                    : ""}
+                                </span>
+                              )}
                               {isDone && (
                                 <>
                                   <span>·</span>
@@ -3315,8 +3398,17 @@ function CoursePlayerContent({
 
       {/* Credibility & Assessment Modal */}
       {isCredibilityModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="enterprise-card p-6 bg-card border border-border rounded-2xl max-w-md w-full shadow-xl space-y-4">
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Knowledge and Credibility Check"
+          onClick={() => setIsCredibilityModalOpen(false)}
+        >
+          <div
+            className="enterprise-card p-6 bg-card border border-border rounded-2xl max-w-md w-full shadow-xl space-y-4 animate-scale-in"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center flex-shrink-0">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

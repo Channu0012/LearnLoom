@@ -7,27 +7,11 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { extractYouTubePlaylistId } from "@/lib/constants";
 import { validatePlaylistEducation } from "@/lib/contentFilter";
+import { checkRateLimitDistributed } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
-// In-memory rate limiting (max 15 playlist imports per minute per IP)
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 const RPM_LIMIT = 15;
-
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(ip);
-
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + 60_000 });
-    return true;
-  }
-
-  if (entry.count >= RPM_LIMIT) return false;
-
-  entry.count += 1;
-  return true;
-}
 
 export interface PlaylistVideoItem {
   videoId: string;
@@ -36,7 +20,7 @@ export interface PlaylistVideoItem {
 }
 
 /**
- * Fallback to official YouTube Data API v3 if scraping is throttled.
+ * Fallback to official YouTube Data API v3 with nextPageToken pagination (up to 200 videos).
  */
 async function fetchViaOfficialApi(
   playlistId: string
@@ -57,33 +41,41 @@ async function fetchViaOfficialApi(
     const title = playlistItem?.title || "Imported Course";
     const channelTitle = playlistItem?.channelTitle || "";
 
-    // 2. Fetch playlist items
-    const itemsRes = await fetch(
-      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
-        playlistId
-      )}&key=${apiKey}`
-    );
-    if (!itemsRes.ok) return null;
-    const itemsData = await itemsRes.json();
-
+    // 2. Paginate playlist items up to 4 pages (200 lessons)
     const videos: PlaylistVideoItem[] = [];
-    for (const item of itemsData.items || []) {
-      const vId = item.snippet?.resourceId?.videoId;
-      const vTitle = item.snippet?.title || "";
-      if (
-        vId &&
-        vTitle &&
-        !/private video|deleted video|\[deleted video\]|\[private video\]/i.test(vTitle)
-      ) {
-        videos.push({
-          videoId: vId,
-          title: vTitle.trim(),
-          thumbnailUrl:
-            item.snippet?.thumbnails?.high?.url ||
-            item.snippet?.thumbnails?.default?.url ||
-            `https://i.ytimg.com/vi/${vId}/hqdefault.jpg`,
-        });
+    let pageToken = "";
+    for (let page = 0; page < 4; page++) {
+      const pageQuery = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+      const itemsRes = await fetch(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
+          playlistId
+        )}${pageQuery}&key=${apiKey}`
+      );
+      if (!itemsRes.ok) break;
+      const itemsData = await itemsRes.json();
+
+      for (const item of itemsData.items || []) {
+        const vId = item.snippet?.resourceId?.videoId;
+        const vTitle = item.snippet?.title || "";
+        if (
+          vId &&
+          vTitle &&
+          !/private video|deleted video|\[deleted video\]|\[private video\]/i.test(vTitle) &&
+          !videos.some((v) => v.videoId === vId)
+        ) {
+          videos.push({
+            videoId: vId,
+            title: vTitle.trim(),
+            thumbnailUrl:
+              item.snippet?.thumbnails?.high?.url ||
+              item.snippet?.thumbnails?.default?.url ||
+              `https://i.ytimg.com/vi/${vId}/hqdefault.jpg`,
+          });
+        }
       }
+
+      pageToken = typeof itemsData.nextPageToken === "string" ? itemsData.nextPageToken : "";
+      if (!pageToken) break;
     }
 
     if (videos.length === 0) return null;
@@ -95,11 +87,12 @@ async function fetchViaOfficialApi(
 
 export async function GET(request: NextRequest) {
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  const rate = await checkRateLimitDistributed(ip, "youtube-playlist", RPM_LIMIT, 60_000);
 
-  if (!checkRateLimit(ip)) {
+  if (!rate.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please wait a moment before importing another playlist." },
-      { status: 429 }
+      { status: 429, headers: { "Retry-After": String(rate.resetInSeconds) } }
     );
   }
 

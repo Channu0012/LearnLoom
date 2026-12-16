@@ -31,10 +31,12 @@ const PRIMARY_MODEL = "gemini-2.0-flash";
 const FALLBACK_MODEL = "gemini-1.5-flash";
 
 /**
- * Call Anthropic Claude API if key is available.
+ * Call Anthropic Claude API if key is available, with clean timeout cancellation.
  */
 async function callClaude(prompt: string): Promise<string | null> {
   if (!claudeApiKey) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9500);
   try {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -48,6 +50,7 @@ async function callClaude(prompt: string): Promise<string | null> {
         max_tokens: 2500,
         messages: [{ role: "user", content: prompt }],
       }),
+      signal: controller.signal,
     });
 
     if (!res.ok) return null;
@@ -56,11 +59,13 @@ async function callClaude(prompt: string): Promise<string | null> {
     return typeof content === "string" ? content : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 /**
- * Call Gemini API with strict 3.5s timeout to guarantee instant responsiveness.
+ * Call Gemini API with generous 8.5s serverless timeout for complete structured outputs.
  */
 async function callGemini(prompt: string, modelName: string): Promise<string | null> {
   if (!genAI) return null;
@@ -68,7 +73,7 @@ async function callGemini(prompt: string, modelName: string): Promise<string | n
     const model = genAI.getGenerativeModel({ model: modelName });
     const resultPromise = model.generateContent(prompt);
     const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("Gemini timeout")), 3500)
+      setTimeout(() => reject(new Error("Gemini timeout")), 8500)
     );
     const result = await Promise.race([resultPromise, timeoutPromise]);
     const text = result.response.text();

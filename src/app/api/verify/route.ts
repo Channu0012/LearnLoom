@@ -7,6 +7,7 @@ import {
   checkRateLimit,
   normalizeCertificateId,
   verifyCertificateId,
+  verifyCertificatePayloadSignature,
   BENCHMARK_CERTIFICATES,
 } from "@/lib/security";
 
@@ -130,14 +131,34 @@ async function handleVerification(request: NextRequest, rawId: string) {
     });
   }
 
-  // 3. Check cryptographic HMAC signature algorithm
+  // 3. Check cryptographic HMAC signature algorithm (reject unsigned legacy format matches or tampered metadata)
   const cryptoResult = verifyCertificateId(cleanId);
-  if (cryptoResult.isValid) {
+  if (cryptoResult.isValid && cryptoResult.source === "cryptographic_hmac") {
     const qName = request.nextUrl.searchParams.get("n") || undefined;
     const qCourse = request.nextUrl.searchParams.get("c") || undefined;
+    const qSig = request.nextUrl.searchParams.get("sig") || undefined;
     const qDate = request.nextUrl.searchParams.get("d") || undefined;
     const qScore = request.nextUrl.searchParams.get("s");
     const qLessons = request.nextUrl.searchParams.get("l");
+
+    // If custom recipient/course parameters are supplied, require a valid HMAC signature
+    if (qName || qCourse) {
+      if (
+        !qName ||
+        !qCourse ||
+        !qSig ||
+        !verifyCertificatePayloadSignature(cleanId, qName, qCourse, qSig)
+      ) {
+        return NextResponse.json(
+          {
+            isValid: false,
+            id: cleanId,
+            reason: "Cryptographic payload signature verification failed (possible URL tampering).",
+          },
+          { status: 403 }
+        );
+      }
+    }
 
     return NextResponse.json({
       isValid: true,

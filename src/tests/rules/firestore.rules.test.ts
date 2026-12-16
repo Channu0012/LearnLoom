@@ -162,6 +162,31 @@ describe("users collection", () => {
       })
     );
   });
+
+  it("ATTACK: user cannot seed fake XP or helperScore on create", async () => {
+    const ctx = testEnv.authenticatedContext(USER_A.uid);
+    await assertFails(
+      setDoc(doc(ctx.firestore(), "users", USER_A.uid), {
+        uid: USER_A.uid,
+        displayName: "Alice",
+        photoURL: null,
+        isAdmin: false,
+        xp: 99999, // <-- attack
+        createdAt: new Date(),
+      })
+    );
+  });
+
+  it("ATTACK: user cannot tamper with server-managed XP or battlesWon on update", async () => {
+    await seedUserDocs();
+    const ctx = testEnv.authenticatedContext(USER_A.uid);
+    await assertFails(
+      updateDoc(doc(ctx.firestore(), "users", USER_A.uid), {
+        xp: 50000,
+        battlesWon: 100,
+      })
+    );
+  });
 });
 
 // ── Course tests ───────────────────────────────────────────────────────────

@@ -1,12 +1,28 @@
 // ---------------------------------------------------------------------------
 // API Route: POST /api/ai/quiz
-// Generates AI-powered MCQ assessment for a lesson with rate-limiting & sanitization
+// Generates AI-powered MCQ assessment for a lesson with caching, rate-limiting & sanitization
 // ---------------------------------------------------------------------------
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { generateQuiz } from "@/lib/gemini";
-import { checkRateLimit, sanitizeInput } from "@/lib/security";
+import { shuffleOptions, type QuizQuestion } from "@/lib/curriculumEngine";
+import { checkRateLimitDistributed, sanitizeInput } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
+
+const QUIZ_MEMORY_CACHE = new Map<string, { questions: QuizQuestion[]; cachedAt: number }>();
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_CACHE_SIZE = 200;
+
+function makeQuizCacheKey(
+  videoTitle: string,
+  courseTitle: string,
+  category: string,
+  lessonIndex: number
+): string {
+  const normalized = `${courseTitle.toLowerCase()}::${videoTitle.toLowerCase()}::${category.toLowerCase()}::${lessonIndex}`;
+  return `quiz_${crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 32)}`;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -15,7 +31,7 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-real-ip") ||
       "127.0.0.1";
 
-    const rate = checkRateLimit(ip, "ai-quiz", 15, 60_000);
+    const rate = await checkRateLimitDistributed(ip, "ai-quiz", 15, 60_000);
     if (!rate.allowed) {
       return NextResponse.json(
         {
@@ -25,7 +41,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const rawVideoTitle = body?.videoTitle;
     const rawCourseTitle = body?.courseTitle;
     const rawCategory = body?.courseCategory;
@@ -43,6 +59,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const cacheKey = makeQuizCacheKey(videoTitle, courseTitle, courseCategory, lessonIndex);
+    const now = Date.now();
+
+    const memHit = QUIZ_MEMORY_CACHE.get(cacheKey);
+    if (memHit && now - memHit.cachedAt < CACHE_TTL_MS) {
+      return NextResponse.json(
+        { questions: memHit.questions.map((q) => shuffleOptions(q)), cached: true },
+        { status: 200 }
+      );
+    }
+
+    try {
+      const { adminDb, isFirebaseAdminConfigured } = await import("@/lib/firebase-admin");
+      if (isFirebaseAdminConfigured) {
+        const docSnap = await adminDb.collection("ai_cache").doc(cacheKey).get();
+        if (docSnap.exists) {
+          const data = docSnap.data();
+          if (Array.isArray(data?.questions) && data.questions.length > 0) {
+            const dbQuestions = data.questions as QuizQuestion[];
+            QUIZ_MEMORY_CACHE.set(cacheKey, { questions: dbQuestions, cachedAt: now });
+            return NextResponse.json(
+              { questions: dbQuestions.map((q) => shuffleOptions(q)), cached: true },
+              { status: 200 }
+            );
+          }
+        }
+      }
+    } catch {
+      // Cache lookup is non-blocking
+    }
+
     const questions = await generateQuiz(
       videoTitle,
       courseTitle,
@@ -50,6 +97,24 @@ export async function POST(request: NextRequest) {
       lessonIndex,
       totalLessons
     );
+
+    if (QUIZ_MEMORY_CACHE.size >= MAX_CACHE_SIZE) {
+      const oldestKey = QUIZ_MEMORY_CACHE.keys().next().value;
+      if (oldestKey) QUIZ_MEMORY_CACHE.delete(oldestKey);
+    }
+    QUIZ_MEMORY_CACHE.set(cacheKey, { questions, cachedAt: now });
+
+    import("@/lib/firebase-admin")
+      .then(async ({ adminDb, isFirebaseAdminConfigured }) => {
+        if (isFirebaseAdminConfigured) {
+          await adminDb.collection("ai_cache").doc(cacheKey).set({
+            type: "quiz",
+            questions,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      })
+      .catch(() => {});
 
     return NextResponse.json({ questions }, { status: 200 });
   } catch (error) {

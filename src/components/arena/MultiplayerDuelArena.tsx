@@ -1,16 +1,20 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { type ArenaRoomDoc } from "@/lib/arena";
+import { type ArenaRoomDoc, type ArenaSealedQuestion } from "@/lib/arena";
 import {
   subscribeArenaRoom,
+  fetchArenaRoom,
+  fetchArenaQuestions,
+  verifyArenaOptionAnswer,
+  joinArenaRoom,
   startArenaBattle,
   submitPlayerAnswer,
   getShareableChallengeUrl,
   getWhatsAppShareUrl,
+  getOrCreateArenaClientUid,
 } from "@/lib/arenaBattle";
-import { getDomainQuestions, type QuizQuestion } from "@/lib/curriculumEngine";
 import { recordUserBattleResult } from "@/lib/firestore";
 import {
   playCountdownTick,
@@ -223,12 +227,15 @@ export function MultiplayerDuelArena({
   onLeaderboardClick,
 }: MultiplayerDuelArenaProps) {
   const { user } = useAuth();
-  const currentUid = user?.uid || "current-player";
+  const currentUid = getOrCreateArenaClientUid(user?.uid);
   const currentName = user?.displayName || (user?.email ? user.email.split("@")[0] : "Scholar");
 
   const [room, setRoom] = useState<ArenaRoomDoc | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [soundEnabled, setSoundEnabledState] = useState(true);
+  const joinAttemptedRef = useRef<string | null>(null);
+  const matchRecordedRef = useRef(false);
 
   useEffect(() => {
     setSoundEnabledState(isSoundEnabled());
@@ -251,25 +258,86 @@ export function MultiplayerDuelArena({
   );
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
 
-  // Questions cache
-  const questions: QuizQuestion[] = useMemo(() => {
-    if (!room) return [];
-    const rWithQ = room as unknown as { questions?: QuizQuestion[] };
-    if (rWithQ.questions && rWithQ.questions.length > 0) {
-      return rWithQ.questions;
-    }
-    return getDomainQuestions(room.topic, "Technical Arena Challenge", 5);
-  }, [room]);
+  // Questions cache (uses room's sealed questions, or fetches sanitized fallback questions from server)
+  const [fallbackQuestions, setFallbackQuestions] = useState<ArenaSealedQuestion[]>([]);
+  const [resolvedRounds, setResolvedRounds] = useState<
+    Record<number, { isCorrect: boolean; correctIndex: number; explanation: string }>
+  >({});
 
-  // Subscribe to real-time room changes
   useEffect(() => {
+    if (!room) return;
+    if ((!room.questions || room.questions.length === 0) && fallbackQuestions.length === 0) {
+      fetchArenaQuestions(room.topic, 5)
+        .then(setFallbackQuestions)
+        .catch(() => {});
+    }
+  }, [room, fallbackQuestions.length]);
+
+  const questions: ArenaSealedQuestion[] = useMemo(() => {
+    if (!room) return [];
+    if (room.questions && room.questions.length > 0) {
+      return room.questions;
+    }
+    return fallbackQuestions;
+  }, [room, fallbackQuestions]);
+
+  // Subscribe to real-time room changes & detect missing rooms
+  useEffect(() => {
+    setRoomError(null);
+    joinAttemptedRef.current = null;
+    matchRecordedRef.current = false;
+
+    let active = true;
+    fetchArenaRoom(roomId)
+      .then((initialRoom) => {
+        if (!active) return;
+        if (initialRoom) {
+          setRoom(initialRoom);
+        } else {
+          setRoomError(
+            "Challenge room not found or may have expired. Verify your room code or create a new battle."
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setRoomError("Unable to load battle room right now. Please try again.");
+        }
+      });
+
     const unsub = subscribeArenaRoom(roomId, (updatedRoom) => {
-      if (updatedRoom) {
+      if (updatedRoom && active) {
         setRoom(updatedRoom);
+        setRoomError(null);
       }
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [roomId]);
+
+  // Automatically enroll invited friend when opening a shared challenge link (/arena?room=...)
+  useEffect(() => {
+    if (!room || room.status === "completed") return;
+    if (room.participants[currentUid]) return;
+    const attemptKey = `${room.id}:${currentUid}`;
+    if (joinAttemptedRef.current === attemptKey) return;
+    joinAttemptedRef.current = attemptKey;
+
+    joinArenaRoom(room.id, {
+      uid: currentUid,
+      name: currentName,
+      avatar: user?.photoURL || null,
+    })
+      .then((updatedRoom) => {
+        setRoom(updatedRoom);
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : "Could not join this battle room.";
+        setRoomError(msg);
+      });
+  }, [room, currentUid, currentName, user?.photoURL]);
 
   // Countdown timer when room is starting
   useEffect(() => {
@@ -308,19 +376,25 @@ export function MultiplayerDuelArena({
 
       const timeTaken = Date.now() - roundStartTime;
       const q = questions[currentQIndex];
-      const isCorrect = optionIdx === q?.correctIndex;
+      if (!q) return;
+
+      const verdict = await verifyArenaOptionAnswer(q, optionIdx);
+      setResolvedRounds((prev) => ({
+        ...prev,
+        [currentQIndex]: verdict,
+      }));
 
       const updated = await submitPlayerAnswer(room.id, currentUid, {
         qIndex: currentQIndex,
         selectedOption: optionIdx,
-        isCorrect,
+        isCorrect: verdict.isCorrect,
         timeTakenMs: timeTaken,
       });
 
       const myUpdated = updated?.participants[currentUid];
       const currentStreak = myUpdated?.streak || 0;
 
-      if (isCorrect) {
+      if (verdict.isCorrect) {
         if (currentStreak >= 2) {
           playStreakSound(currentStreak);
         } else {
@@ -375,7 +449,8 @@ export function MultiplayerDuelArena({
   };
 
   const recordFinalMatch = () => {
-    if (!room || !user) return;
+    if (matchRecordedRef.current || !room || !user) return;
+    matchRecordedRef.current = true;
     const me = room.participants[currentUid];
     const myScore = me?.score || 0;
 
@@ -419,6 +494,27 @@ export function MultiplayerDuelArena({
       setCopied(true);
     }
   };
+
+  if (roomError) {
+    return (
+      <div className="max-w-md mx-auto py-16 text-center space-y-4">
+        <div className="rounded-3xl border border-border bg-card p-6 sm:p-8 shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 mx-auto flex items-center justify-center">
+            <SwordsIcon size={22} />
+          </div>
+          <h3 className="font-heading font-extrabold text-lg text-foreground">Room Unavailable</h3>
+          <p className="text-xs font-body text-muted-foreground leading-relaxed">{roomError}</p>
+          <button
+            type="button"
+            onClick={onExit}
+            className="w-full py-2.5 rounded-xl font-heading font-bold text-xs text-white bg-teal-600 hover:bg-teal-500 transition-all"
+          >
+            Return to Arena Hub
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!room) {
     return (
@@ -806,8 +902,9 @@ export function MultiplayerDuelArena({
         {/* Options */}
         <div className="space-y-2.5">
           {currentQuestion.options.map((opt, idx) => {
+            const verdict = resolvedRounds[currentQIndex];
             const isSelected = selectedOption === idx;
-            const isCorrectOption = idx === currentQuestion.correctIndex;
+            const isCorrectOption = verdict ? idx === verdict.correctIndex : false;
             const showOutcome = roundStatus === "breakdown";
 
             let btnStyle = "bg-muted/20 border-border hover:bg-muted/40 text-foreground";
@@ -854,12 +951,12 @@ export function MultiplayerDuelArena({
         {/* Explanation & Next Round Action */}
         {roundStatus === "breakdown" && (
           <div className="pt-4 border-t border-border/80 space-y-4 animate-fade-in">
-            {currentQuestion.explanation && (
+            {(resolvedRounds[currentQIndex]?.explanation || currentQuestion.explanation) && (
               <div className="p-3.5 rounded-2xl bg-muted/30 border border-border text-xs text-muted-foreground">
                 <strong className="text-foreground font-heading block mb-1">
                   Technical Insight:
                 </strong>
-                {currentQuestion.explanation}
+                {resolvedRounds[currentQIndex]?.explanation || currentQuestion.explanation}
               </div>
             )}
 

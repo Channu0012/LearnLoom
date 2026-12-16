@@ -4,8 +4,61 @@
 // ---------------------------------------------------------------------------
 import crypto from "crypto";
 
-// Secret salt for HMAC verification (fallback to a hardcoded constant if env not set)
+// Secret salt for HMAC verification & AES-GCM arena token sealing
 const CERT_HMAC_SALT = process.env.CERT_SECRET_SALT || "veyskill_enterprise_sec_2026_salt_89xkp2";
+const ARENA_CIPHER_KEY = crypto.scryptSync(CERT_HMAC_SALT, "veyskill_arena_seal_v1", 32);
+
+export interface SealedArenaPayload {
+  correctIndex: number;
+  explanation: string;
+}
+
+/**
+ * Encrypts an Arena question's answer key & explanation with AES-256-GCM so clients
+ * cannot inspect correct answers from Firestore documents or network devtools.
+ */
+export function sealArenaAnswer(payload: SealedArenaPayload): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", ARENA_CIPHER_KEY, iv);
+  const json = JSON.stringify({
+    c: payload.correctIndex,
+    e: payload.explanation.slice(0, 600),
+  });
+  const encrypted = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+}
+
+/**
+ * Decrypts and authenticates a sealed Arena answer token server-side.
+ */
+export function unsealArenaAnswer(token: string): SealedArenaPayload | null {
+  try {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0]!, "base64url");
+    const tag = Buffer.from(parts[1]!, "base64url");
+    const encrypted = Buffer.from(parts[2]!, "base64url");
+
+    const decipher = crypto.createDecipheriv("aes-256-gcm", ARENA_CIPHER_KEY, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString(
+      "utf8"
+    );
+    const parsed = JSON.parse(decrypted) as { c?: unknown; e?: unknown };
+
+    if (typeof parsed.c !== "number" || parsed.c < 0 || parsed.c > 3) {
+      return null;
+    }
+    return {
+      correctIndex: parsed.c,
+      explanation: typeof parsed.e === "string" ? parsed.e : "",
+    };
+  } catch {
+    return null;
+  }
+}
 
 // ── Rate Limiting (In-Memory Sliding Window) ──────────────────────────────
 interface RateLimitBucket {
@@ -14,6 +67,28 @@ interface RateLimitBucket {
 }
 
 const rateLimitBuckets = new Map<string, RateLimitBucket>();
+const MAX_RATE_LIMIT_BUCKETS = 5000;
+
+function pruneRateLimitBuckets(now: number, windowMs: number): void {
+  if (rateLimitBuckets.size < MAX_RATE_LIMIT_BUCKETS) return;
+
+  for (const [k, b] of rateLimitBuckets.entries()) {
+    if (now - b.lastRefill >= windowMs) {
+      rateLimitBuckets.delete(k);
+    }
+  }
+
+  // Fallback eviction by oldest insertion order if active traffic still exceeds cap
+  if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+    const excess = rateLimitBuckets.size - MAX_RATE_LIMIT_BUCKETS + 100;
+    let removed = 0;
+    for (const k of rateLimitBuckets.keys()) {
+      rateLimitBuckets.delete(k);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
 
 /**
  * Checks whether an IP or user ID is within allowed rate limits.
@@ -31,6 +106,10 @@ export function checkRateLimit(
   const key = `${action}:${identifier || "anonymous"}`;
   const now = Date.now();
 
+  if (!rateLimitBuckets.has(key)) {
+    pruneRateLimitBuckets(now, windowMs);
+  }
+
   const bucket = rateLimitBuckets.get(key) || { tokens: maxTokens, lastRefill: now };
 
   // Calculate elapsed time and replenish tokens
@@ -42,6 +121,8 @@ export function checkRateLimit(
 
   if (bucket.tokens > 0) {
     bucket.tokens -= 1;
+    // Refresh insertion order for active keys
+    rateLimitBuckets.delete(key);
     rateLimitBuckets.set(key, bucket);
     return {
       allowed: true,
@@ -55,6 +136,68 @@ export function checkRateLimit(
     remaining: 0,
     resetInSeconds: Math.ceil((windowMs - (now - bucket.lastRefill)) / 1000),
   };
+}
+
+/**
+ * Distributed sliding/fixed-window rate limiter backed by Upstash Redis REST
+ * (Vercel KV) when UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN are configured.
+ * Gracefully falls back to bounded in-memory rate limiting when unconfigured or offline.
+ */
+export async function checkRateLimitDistributed(
+  identifier: string,
+  action: string,
+  maxTokens = 20,
+  windowMs = 60_000
+): Promise<{ allowed: boolean; remaining: number; resetInSeconds: number }> {
+  const restUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const restToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+
+  if (!restUrl || !restToken) {
+    return checkRateLimit(identifier, action, maxTokens, windowMs);
+  }
+
+  const redisKey = `veyskill:rl:${action}:${identifier || "anonymous"}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
+
+  try {
+    const res = await fetch(`${restUrl.replace(/\/$/, "")}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${restToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([
+        ["INCR", redisKey],
+        ["PEXPIRE", redisKey, windowMs, "NX"],
+        ["PTTL", redisKey],
+      ]),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return checkRateLimit(identifier, action, maxTokens, windowMs);
+    }
+
+    const data = (await res.json()) as Array<{ result?: number; error?: string }>;
+    const count = typeof data?.[0]?.result === "number" ? data[0].result : null;
+    const pttl =
+      typeof data?.[2]?.result === "number" && data[2].result > 0 ? data[2].result : windowMs;
+
+    if (count === null) {
+      return checkRateLimit(identifier, action, maxTokens, windowMs);
+    }
+
+    return {
+      allowed: count <= maxTokens,
+      remaining: Math.max(0, maxTokens - count),
+      resetInSeconds: Math.max(1, Math.ceil(pttl / 1000)),
+    };
+  } catch {
+    return checkRateLimit(identifier, action, maxTokens, windowMs);
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 // ── Input Sanitization (XSS & Injection Protection) ──────────────────────
@@ -81,6 +224,43 @@ export function escapeXml(unsafe: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
+}
+
+/**
+ * Resolves an authoritative application origin from request headers, rejecting
+ * untrusted X-Forwarded-Host / Host spoofing to prevent phishing or open redirects.
+ */
+export function resolveSafeAppOrigin(headers: Pick<Headers, "get">): string {
+  const configured = (process.env.NEXT_PUBLIC_APP_URL || "https://veyskill.in")
+    .trim()
+    .replace(/\/+$/, "");
+
+  const rawHost = (headers.get("x-forwarded-host") || headers.get("host") || "")
+    .split(",")[0]
+    ?.trim()
+    .toLowerCase();
+
+  if (!rawHost) return configured;
+
+  const hostname = rawHost.split(":")[0] || "";
+  const isTrustedProd = hostname === "veyskill.in" || hostname === "www.veyskill.in";
+  const isTrustedVercelPreview =
+    hostname.endsWith(".vercel.app") && /^[a-z0-9-]+\.vercel\.app$/.test(hostname);
+  const isLocalDev = hostname === "localhost" || hostname === "127.0.0.1";
+
+  if (isTrustedProd) {
+    return `https://${rawHost}`;
+  }
+  if (isTrustedVercelPreview) {
+    return `https://${rawHost}`;
+  }
+  if (isLocalDev) {
+    const rawProto = (headers.get("x-forwarded-proto") || "http").split(",")[0]?.trim();
+    const proto = rawProto === "https" ? "https" : "http";
+    return `${proto}://${rawHost}`;
+  }
+
+  return configured.startsWith("https://") ? configured : "https://veyskill.in";
 }
 
 // ── Cryptographic Certificate Checksum & Verification ────────────────────

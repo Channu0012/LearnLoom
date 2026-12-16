@@ -211,7 +211,8 @@ export async function getCashfreeOrderStatus(
     throw new Error("Cashfree API credentials not configured");
   }
 
-  const response = await fetch(`${apiBase}/orders/${orderId}`, {
+  const safeOrderId = encodeURIComponent(orderId.trim());
+  const response = await fetch(`${apiBase}/orders/${safeOrderId}`, {
     method: "GET",
     headers: {
       "x-client-id": appId,

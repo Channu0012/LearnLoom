@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { getDomainQuestions, type QuizQuestion, type DomainType } from "@/lib/curriculumEngine";
+import { type DomainType } from "@/lib/curriculumEngine";
+import { fetchArenaQuestions, verifyArenaOptionAnswer } from "@/lib/arenaBattle";
 import { recordUserBattleResult } from "@/lib/firestore";
 import {
   playCountdownTick,
@@ -20,6 +21,7 @@ import {
   BATTLE_TOPICS,
   PEER_OPPONENTS,
   DISCIPLINE_BRANCHES,
+  type ArenaSealedQuestion,
   type OpponentProfile,
   type DisciplineBranch,
 } from "@/lib/arena";
@@ -272,7 +274,7 @@ type BattleState =
   "lobby" | "matchmaking" | "ready" | "question" | "round_result" | "match_finished";
 
 interface RoundResult {
-  question: QuizQuestion;
+  question: ArenaSealedQuestion;
   userAnswer: number | null;
   opponentAnswer: number | null;
   userCorrect: boolean;
@@ -297,7 +299,7 @@ interface BattleRecord {
 
 interface BattleArenaProps {
   onLeaderboardClick?: () => void;
-  onChallengeFriendClick?: () => void;
+  onChallengeFriendClick?: (_topic?: DomainType) => void;
 }
 
 export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: BattleArenaProps) {
@@ -322,8 +324,12 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
   }, [selectedBranch, searchQuery]);
   const [battleState, setBattleState] = useState<BattleState>("lobby");
   const [activeOpponent, setActiveOpponent] = useState<OpponentProfile>(PEER_OPPONENTS[0]!);
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [questions, setQuestions] = useState<ArenaSealedQuestion[]>([]);
   const [currentQIndex, setCurrentQIndex] = useState(0);
+  const [revealedVerdict, setRevealedVerdict] = useState<{
+    correctIndex: number;
+    explanation: string;
+  } | null>(null);
 
   // Round Timer & Answering State
   const QUESTION_SECONDS = 15;
@@ -382,9 +388,14 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
     ];
   });
 
+  // Refs for authoritative non-stale timer access & cleanup
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const opponentTimerRef = useRef<NodeJS.Timeout | null>(null);
   const startTimeRef = useRef<number>(Date.now());
+  const userScoreRef = useRef(0);
+  const opponentScoreRef = useRef(0);
+  const userStreakRef = useRef(0);
+  const roundResultsRef = useRef<RoundResult[]>([]);
 
   // Save history on changes
   useEffect(() => {
@@ -405,7 +416,7 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
 
   // ── Start Matchmaking Flow ──────────────────────────────────────────────────
 
-  const handleStartBattle = () => {
+  const handleStartBattle = async () => {
     if (!user) {
       openAuthModal("signin");
       return;
@@ -416,18 +427,26 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
       PEER_OPPONENTS[Math.floor(Math.random() * PEER_OPPONENTS.length)] ?? PEER_OPPONENTS[0]!;
     setActiveOpponent(randomOpponent);
 
-    // Fetch 5 domain questions
-    const qList = getDomainQuestions(selectedTopic, "Battle Assessment", 5);
-    setQuestions(qList);
+    setQuestions([]);
+    setRevealedVerdict(null);
     setCurrentQIndex(0);
     setUserScore(0);
     setOpponentScore(0);
     setUserStreak(0);
     setRoundResults([]);
+    userScoreRef.current = 0;
+    opponentScoreRef.current = 0;
+    userStreakRef.current = 0;
+    roundResultsRef.current = [];
     setBattleState("matchmaking");
 
-    // Matchmaking takes ~2.2 seconds
-    setTimeout(() => {
+    // Fetch sealed questions from server during the matchmaking window
+    const questionsPromise = fetchArenaQuestions(selectedTopic, 5);
+
+    // Matchmaking animation ~2.2 seconds
+    setTimeout(async () => {
+      const qList = await questionsPromise;
+      setQuestions(qList);
       setBattleState("ready");
       playCountdownTick(440);
       setTimeout(() => playCountdownTick(554), 500);
@@ -442,9 +461,10 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
 
   // ── Question Round Management ───────────────────────────────────────────────
 
-  const startQuestionRound = (qIdx: number, qList: QuizQuestion[], opp: OpponentProfile) => {
+  const startQuestionRound = (qIdx: number, qList: ArenaSealedQuestion[], opp: OpponentProfile) => {
     setCurrentQIndex(qIdx);
     setSelectedOption(null);
+    setRevealedVerdict(null);
     setOpponentLockedIn(false);
     setTimeLeft(QUESTION_SECONDS);
     setBattleState("question");
@@ -470,7 +490,7 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
 
       if (currentSeconds <= 0) {
         if (timerRef.current) clearInterval(timerRef.current);
-        resolveRound(null, qIdx, qList, opp);
+        void resolveRound(null, qIdx, qList, opp);
       }
     }, 1000);
   };
@@ -483,23 +503,29 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
     if (timerRef.current) clearInterval(timerRef.current);
 
     const elapsedSeconds = (Date.now() - startTimeRef.current) / 1000;
-    resolveRound(optIndex, currentQIndex, questions, activeOpponent, elapsedSeconds);
+    void resolveRound(optIndex, currentQIndex, questions, activeOpponent, elapsedSeconds);
   };
 
-  const resolveRound = (
+  const resolveRound = async (
     chosenOpt: number | null,
     qIdx: number,
-    qList: QuizQuestion[],
+    qList: ArenaSealedQuestion[],
     opp: OpponentProfile,
     elapsed = 15
   ) => {
     const q = qList[qIdx];
     if (!q) return;
 
-    const userIsCorrect = chosenOpt === q.correctIndex;
+    const verdict = await verifyArenaOptionAnswer(q, chosenOpt ?? -1);
+    const userIsCorrect = verdict.isCorrect;
+    setRevealedVerdict({
+      correctIndex: verdict.correctIndex,
+      explanation: verdict.explanation,
+    });
 
     // Streak Multiplier & Audio feedback
-    const nextStreak = userIsCorrect ? userStreak + 1 : 0;
+    const nextStreak = userIsCorrect ? userStreakRef.current + 1 : 0;
+    userStreakRef.current = nextStreak;
     setUserStreak(nextStreak);
 
     let streakMultiplier = 1.0;
@@ -521,11 +547,10 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
     const oppRoll = Math.random();
     const oppIsCorrect = oppRoll <= opp.accuracy;
     const simulatedOpponentChoice = oppIsCorrect
-      ? q.correctIndex
-      : (q.correctIndex + 1) % q.options.length;
+      ? verdict.correctIndex
+      : (verdict.correctIndex + 1) % q.options.length;
 
-    // Calculate Points
-    // Base 100 for correct + up to 50 for speed multiplied by streak combo
+    // Calculate Points (Base 100 + Speed Bonus up to 50 * streak multiplier)
     const userSpeedBonus = userIsCorrect ? Math.max(0, Math.round((15 - elapsed) * 3.3)) : 0;
     const userRoundPoints = userIsCorrect
       ? Math.round((100 + userSpeedBonus) * streakMultiplier)
@@ -535,11 +560,20 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
     const oppSpeedBonus = oppIsCorrect ? Math.max(0, Math.round((15 - oppElapsed) * 3.3)) : 0;
     const oppRoundPoints = oppIsCorrect ? 100 + oppSpeedBonus : 0;
 
-    setUserScore((prev) => prev + userRoundPoints);
-    setOpponentScore((prev) => prev + oppRoundPoints);
+    const nextUserScore = userScoreRef.current + userRoundPoints;
+    const nextOppScore = opponentScoreRef.current + oppRoundPoints;
+    userScoreRef.current = nextUserScore;
+    opponentScoreRef.current = nextOppScore;
+
+    setUserScore(nextUserScore);
+    setOpponentScore(nextOppScore);
 
     const roundData: RoundResult = {
-      question: q,
+      question: {
+        ...q,
+        correctIndex: verdict.correctIndex,
+        explanation: verdict.explanation,
+      },
       userAnswer: chosenOpt,
       opponentAnswer: simulatedOpponentChoice,
       userCorrect: userIsCorrect,
@@ -549,7 +583,9 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
       opponentPointsEarned: oppRoundPoints,
     };
 
-    setRoundResults((prev) => [...prev, roundData]);
+    const nextRounds = [...roundResultsRef.current, roundData];
+    roundResultsRef.current = nextRounds;
+    setRoundResults(nextRounds);
     setBattleState("round_result");
 
     // Hold on explanation / round result for 2.4 seconds, then proceed
@@ -558,10 +594,7 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
       if (nextIdx < qList.length) {
         startQuestionRound(nextIdx, qList, opp);
       } else {
-        finishMatch(userScore + userRoundPoints, opponentScore + oppRoundPoints, [
-          ...roundResults,
-          roundData,
-        ]);
+        finishMatch(nextUserScore, nextOppScore, nextRounds);
       }
     }, 2400);
   };
@@ -783,7 +816,7 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
                     {onChallengeFriendClick && (
                       <button
                         type="button"
-                        onClick={onChallengeFriendClick}
+                        onClick={() => onChallengeFriendClick(selectedTopic)}
                         className="px-3.5 py-2.5 rounded-xl font-heading font-bold text-xs sm:text-sm bg-card border border-border hover:bg-muted text-foreground transition-all flex items-center justify-center gap-1.5 active:scale-[0.98]"
                         title={`Challenge a friend in ${activeMeta.label}`}
                       >
@@ -1220,7 +1253,9 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
                 {questions[currentQIndex]!.options.map((optText, optIdx) => {
                   const letter = String.fromCharCode(65 + optIdx);
                   const isSelected = selectedOption === optIdx;
-                  const isCorrect = questions[currentQIndex]!.correctIndex === optIdx;
+                  const isCorrect = revealedVerdict
+                    ? revealedVerdict.correctIndex === optIdx
+                    : false;
 
                   let btnStyle =
                     "border-border bg-card hover:border-teal-500/40 hover:bg-muted/30 text-foreground";
@@ -1268,13 +1303,13 @@ export function BattleArena({ onLeaderboardClick, onChallengeFriendClick }: Batt
               </div>
 
               {/* Round Explanation Reveal */}
-              {battleState === "round_result" && (
+              {battleState === "round_result" && revealedVerdict?.explanation && (
                 <div className="p-4 rounded-xl bg-muted/40 border border-border/80 text-xs text-muted-foreground leading-relaxed animate-fade-in">
                   <div className="flex items-center gap-1.5 font-heading font-bold text-foreground mb-1">
                     <ShieldCheckIcon size={14} />
                     <span>Explanation</span>
                   </div>
-                  <p>{questions[currentQIndex]!.explanation}</p>
+                  <p>{revealedVerdict.explanation}</p>
                 </div>
               )}
             </div>

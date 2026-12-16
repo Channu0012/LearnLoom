@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { adminDb, isFirebaseAdminConfigured } from "@/lib/firebase-admin";
+import { adminAuth, adminDb, isFirebaseAdminConfigured } from "@/lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { checkRateLimit } from "@/lib/security";
 
@@ -12,8 +12,8 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-real-ip") ||
       "127.0.0.1";
 
-    const rate = checkRateLimit(ip, "arena-reward", 30, 60_000);
-    if (!rate.allowed) {
+    const ipRate = checkRateLimit(ip, "arena-reward-ip", 30, 60_000);
+    if (!ipRate.allowed) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
 
@@ -24,11 +24,11 @@ export async function POST(request: NextRequest) {
 
     const targetUid = body.uid.trim();
     const delta = typeof body.delta === "number" ? Math.max(-50, Math.min(50, body.delta)) : 0;
-    const xpDelta =
-      typeof body.xpDelta === "number" ? Math.max(0, Math.min(1000, body.xpDelta)) : 0;
+    const xpDelta = typeof body.xpDelta === "number" ? Math.max(0, Math.min(250, body.xpDelta)) : 0;
     const incrementHelped = Boolean(body.incrementStudentsHelped);
     const incrementBattlesPlayed = Boolean(body.incrementBattlesPlayed);
     const incrementBattlesWon = Boolean(body.incrementBattlesWon);
+    const incrementBattleStreak = Boolean(body.incrementBattleStreak);
     const streak = typeof body.streak === "number" ? Math.max(0, body.streak) : undefined;
     const currentStreak =
       typeof body.currentStreak === "number" ? Math.max(0, body.currentStreak) : undefined;
@@ -36,6 +36,44 @@ export async function POST(request: NextRequest) {
     if (!isFirebaseAdminConfigured) {
       // In local dev without admin keys, acknowledge request gracefully
       return NextResponse.json({ success: true, mocked: true });
+    }
+
+    // Require verified Firebase Auth ID token in production
+    const authHeader = request.headers.get("authorization") || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!bearerToken) {
+      return NextResponse.json(
+        { error: "Unauthorized: valid Firebase auth token required" },
+        { status: 401 }
+      );
+    }
+
+    let requesterUid = "";
+    try {
+      const decoded = await adminAuth.verifyIdToken(bearerToken);
+      requesterUid = decoded.uid;
+    } catch {
+      return NextResponse.json({ error: "Unauthorized: invalid auth token" }, { status: 401 });
+    }
+
+    const userRate = checkRateLimit(requesterUid, "arena-reward-user", 20, 60_000);
+    if (!userRate.allowed) {
+      return NextResponse.json({ error: "Too many reward requests" }, { status: 429 });
+    }
+
+    const isSelfProgression =
+      xpDelta > 0 ||
+      incrementBattlesPlayed ||
+      incrementBattlesWon ||
+      incrementBattleStreak ||
+      typeof streak === "number" ||
+      typeof currentStreak === "number";
+
+    if (isSelfProgression && requesterUid !== targetUid) {
+      return NextResponse.json(
+        { error: "Forbidden: cannot mutate another scholar's battle XP or streak" },
+        { status: 403 }
+      );
     }
 
     const userRef = adminDb.collection("users").doc(targetUid);
@@ -56,7 +94,9 @@ export async function POST(request: NextRequest) {
     if (incrementBattlesWon) {
       updates.battlesWon = FieldValue.increment(1);
     }
-    if (typeof streak === "number") {
+    if (incrementBattleStreak) {
+      updates.battleStreak = FieldValue.increment(1);
+    } else if (typeof streak === "number") {
       updates.battleStreak = streak;
     }
     if (typeof currentStreak === "number") {

@@ -7,14 +7,23 @@
 :root {
   /* Light mode tokens (Clean Slate & Enterprise Tech Standard) */
   --background: #f8fafc;
+  --background-rgb: 248 250 252;
   --foreground: #0f172a;
+  --foreground-rgb: 15 23 42;
   --card: #ffffff;
+  --card-rgb: 255 255 255;
   --card-foreground: #0f172a;
+  --card-foreground-rgb: 15 23 42;
   --muted: #f1f5f9;
+  --muted-rgb: 241 245 249;
   --muted-foreground: #475569;
+  --muted-foreground-rgb: 71 85 105;
   --border: #e2e8f0;
+  --border-rgb: 226 232 240;
   --ring: #2563eb;
+  --ring-rgb: 37 99 235;
   --destructive: #dc2626;
+  --destructive-rgb: 220 38 38;
   --destructive-foreground: #ffffff;
 
   /* Spacing scale */
@@ -31,14 +40,23 @@
 .dark {
   /* Dark mode tokens */
   --background: #0b0f19;
+  --background-rgb: 11 15 25;
   --foreground: #f8fafc;
+  --foreground-rgb: 248 250 252;
   --card: #111827;
+  --card-rgb: 17 24 39;
   --card-foreground: #f8fafc;
+  --card-foreground-rgb: 248 250 252;
   --muted: #1e293b;
+  --muted-rgb: 30 41 59;
   --muted-foreground: #94a3b8;
+  --muted-foreground-rgb: 148 163 184;
   --border: #1e293b;
+  --border-rgb: 30 41 59;
   --ring: #3b82f6;
+  --ring-rgb: 59 130 246;
   --destructive: #ef4444;
+  --destructive-rgb: 239 68 68;
   --destructive-foreground: #ffffff;
 }
 

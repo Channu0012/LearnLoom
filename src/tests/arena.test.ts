@@ -73,10 +73,18 @@ describe("Arena — Battle Engine & Question Sampling", () => {
       calculateQuestionPoints,
       getShareableChallengeUrl,
       getWhatsAppShareUrl,
+      getOrCreateArenaClientUid,
     } = await import("@/lib/arenaBattle");
 
     const id = generateRoomId();
     expect(id).toMatch(/^VS-[A-Z0-9]{5}$/);
+
+    // Guest and authenticated UID stability
+    expect(getOrCreateArenaClientUid("firebase-uid-123")).toBe("firebase-uid-123");
+    const guest1 = getOrCreateArenaClientUid(null);
+    const guest2 = getOrCreateArenaClientUid(undefined);
+    expect(guest1).toMatch(/^guest-[a-z0-9]+$/);
+    expect(guest2).toBe(guest1);
 
     const shareUrl = getShareableChallengeUrl(id);
     expect(shareUrl).toContain(`/arena?room=${id}`);
